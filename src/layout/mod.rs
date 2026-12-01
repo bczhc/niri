@@ -333,6 +333,10 @@ pub trait LayoutElement {
 
     fn rules(&self) -> &ResolvedWindowRules;
 
+    fn is_focusable(&self) -> bool {
+        self.rules().input_passthrough != Some(true)
+    }
+
     /// Runs periodic clean-up tasks.
     fn refresh(&self);
 

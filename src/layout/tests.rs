@@ -3905,6 +3905,65 @@ prop_compose! {
     }
 }
 
+#[test]
+fn floating_input_passthrough_never_focused() {
+    let mut layout = Layout::default();
+
+    let pet_rules = ResolvedWindowRules {
+        input_passthrough: Some(true),
+        ..ResolvedWindowRules::default()
+    };
+
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::AddOutput(1),
+            // Scrolling window 1.
+            Op::AddWindow {
+                params: TestWindowParams::new(1),
+            },
+            // Floating input-passthrough pet 2.
+            Op::AddWindow {
+                params: TestWindowParams {
+                    is_floating: true,
+                    rules: Some(pet_rules),
+                    ..TestWindowParams::new(2)
+                },
+            },
+        ],
+    );
+    assert_eq!(layout.focus().map(LayoutElement::id), Some(&1));
+
+    // Trying to switch focus to floating or activate the pet must keep focus on scrolling window 1.
+    check_ops_on_layout(
+        &mut layout,
+        [Op::SwitchFocusFloatingTiling, Op::FocusFloating],
+    );
+    layout.activate_window(&2);
+    layout.verify_invariants();
+    assert_eq!(layout.focus().map(LayoutElement::id), Some(&1));
+
+    // Open a normal floating window 3 -> focus moves to 3.
+    check_ops_on_layout(
+        &mut layout,
+        [Op::AddWindow {
+            params: TestWindowParams {
+                is_floating: true,
+                ..TestWindowParams::new(3)
+            },
+        }],
+    );
+    assert_eq!(layout.focus().map(LayoutElement::id), Some(&3));
+
+    // Closing floating window 3 must return focus to scrolling window 1, not pet 2.
+    check_ops_on_layout(&mut layout, [Op::CloseWindow(3)]);
+    assert_eq!(layout.focus().map(LayoutElement::id), Some(&1));
+
+    // Closing scrolling window 1 with only pet 2 remaining leaves no focused window.
+    check_ops_on_layout(&mut layout, [Op::CloseWindow(1)]);
+    assert_eq!(layout.focus().map(LayoutElement::id), None);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: if std::env::var_os("RUN_SLOW_TESTS").is_none() {

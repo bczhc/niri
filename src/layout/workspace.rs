@@ -618,9 +618,11 @@ impl<W: LayoutElement> Workspace<W> {
                 // If the tile is pending maximized or fullscreen, open it in the scrolling layout
                 // where it can do that.
                 if is_floating && tile.window().pending_sizing_mode().is_normal() {
+                    let is_focusable = tile.window().is_focusable();
+                    let activate = activate && is_focusable;
                     self.floating.add_tile(tile, activate);
 
-                    if activate || self.scrolling.is_empty() {
+                    if is_focusable && (activate || self.scrolling.is_empty()) {
                         self.floating_is_active = FloatingActive::Yes;
                     }
                 } else {
@@ -642,11 +644,16 @@ impl<W: LayoutElement> Workspace<W> {
                 }
             }
             WorkspaceAddWindowTarget::NextTo(next_to) => {
-                let activate = activate.map_smart(|| self.active_window().unwrap().id() == next_to);
+                let activate = activate.map_smart(|| {
+                    self.active_window()
+                        .is_some_and(|win| win.id() == next_to)
+                });
 
                 let floating_has_window = self.floating.has_window(next_to);
 
                 if is_floating && tile.window().pending_sizing_mode().is_normal() {
+                    let is_focusable = tile.window().is_focusable();
+                    let activate = activate && is_focusable;
                     if floating_has_window {
                         self.floating.add_tile_above(next_to, tile, activate);
                     } else {
@@ -670,7 +677,7 @@ impl<W: LayoutElement> Workspace<W> {
                         self.floating.add_tile(tile, activate);
                     }
 
-                    if activate || self.scrolling.is_empty() {
+                    if is_focusable && (activate || self.scrolling.is_empty()) {
                         self.floating_is_active = FloatingActive::Yes;
                     }
                 } else if floating_has_window {
@@ -722,12 +729,12 @@ impl<W: LayoutElement> Workspace<W> {
 
     fn update_focus_floating_tiling_after_removing(&mut self, removed_from_floating: bool) {
         if removed_from_floating {
-            if self.floating.is_empty() {
+            if !self.floating.has_focusable_windows() {
                 self.floating_is_active = FloatingActive::No;
             }
         } else {
-            // Scrolling should remain focused if both are empty.
-            if self.scrolling.is_empty() && !self.floating.is_empty() {
+            // Scrolling should remain focused if both have no focusable windows.
+            if self.scrolling.is_empty() && self.floating.has_focusable_windows() {
                 self.floating_is_active = FloatingActive::Yes;
             }
         }
@@ -1408,7 +1415,7 @@ impl<W: LayoutElement> Workspace<W> {
                 removed.is_full_width,
                 None,
             );
-            if target_is_active {
+            if target_is_active || !self.floating.has_focusable_windows() {
                 self.floating_is_active = FloatingActive::No;
             }
         } else {
@@ -1431,9 +1438,13 @@ impl<W: LayoutElement> Workspace<W> {
                 removed.tile.floating_pos = Some(pos);
             }
 
-            self.floating.add_tile(removed.tile, target_is_active);
-            if target_is_active {
+            let is_focusable = removed.tile.window().is_focusable();
+            self.floating
+                .add_tile(removed.tile, target_is_active && is_focusable);
+            if target_is_active && is_focusable {
                 self.floating_is_active = FloatingActive::Yes;
+            } else if !self.floating.has_focusable_windows() {
+                self.floating_is_active = FloatingActive::No;
             }
         }
 
@@ -1469,11 +1480,11 @@ impl<W: LayoutElement> Workspace<W> {
     }
 
     pub fn switch_focus_floating_tiling(&mut self) {
-        if self.floating.is_empty() {
-            // If floating is empty, keep focus on scrolling.
+        if !self.floating.has_focusable_windows() {
+            // If floating has no focusable windows, keep focus on scrolling.
             return;
         } else if self.scrolling.is_empty() {
-            // If floating isn't empty but scrolling is, keep focus on floating.
+            // If floating has focusable windows but scrolling is empty, keep focus on floating.
             return;
         }
 
@@ -1822,7 +1833,13 @@ impl<W: LayoutElement> Workspace<W> {
     }
 
     pub fn update_window(&mut self, window: &W::Id, serial: Option<Serial>) {
-        if !self.floating.update_window(window, serial) {
+        if self.floating.update_window(window, serial) {
+            if !self.floating.has_focusable_windows() {
+                self.floating_is_active = FloatingActive::No;
+            } else if self.scrolling.is_empty() {
+                self.floating_is_active = FloatingActive::Yes;
+            }
+        } else {
             self.scrolling.update_window(window, serial);
         }
     }
@@ -2054,15 +2071,15 @@ impl<W: LayoutElement> Workspace<W> {
         assert!(Rc::ptr_eq(&self.options, self.floating.options()));
         self.floating.verify_invariants();
 
-        if self.floating.is_empty() {
+        if !self.floating.has_focusable_windows() {
             assert!(
                 !self.floating_is_active.get(),
-                "when floating is empty it must never be active"
+                "when floating has no focusable windows it must never be active"
             );
         } else if self.scrolling.is_empty() {
             assert!(
                 self.floating_is_active.get(),
-                "when scrolling is empty but floating isn't, floating should be active"
+                "when scrolling is empty but floating has focusable windows, floating should be active"
             );
         }
 

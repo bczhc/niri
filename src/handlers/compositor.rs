@@ -151,30 +151,34 @@ impl CompositorHandler for State {
                     let is_floating = rules.compute_open_floating(toplevel);
 
                     // Figure out if we should activate the window.
-                    let activate = rules.open_focused.map(|focus| {
-                        if focus {
-                            ActivateWindow::Yes
-                        } else {
-                            ActivateWindow::No
-                        }
-                    });
-                    let activate = activate.unwrap_or_else(|| {
-                        // Check the token timestamp again in case the window took a while between
-                        // requesting activation and mapping.
-                        let token = activation_token_data.filter(|token| {
-                            token.timestamp.elapsed() < XDG_ACTIVATION_TOKEN_TIMEOUT
-                        });
-                        if token.is_some() {
-                            ActivateWindow::Yes
-                        } else {
-                            let config = self.niri.config.borrow();
-                            if config.debug.strict_new_window_focus_policy {
-                                ActivateWindow::No
+                    let activate = if rules.input_passthrough == Some(true) {
+                        ActivateWindow::No
+                    } else {
+                        let activate = rules.open_focused.map(|focus| {
+                            if focus {
+                                ActivateWindow::Yes
                             } else {
-                                ActivateWindow::Smart
+                                ActivateWindow::No
                             }
-                        }
-                    });
+                        });
+                        activate.unwrap_or_else(|| {
+                            // Check the token timestamp again in case the window took a while
+                            // between requesting activation and mapping.
+                            let token = activation_token_data.filter(|token| {
+                                token.timestamp.elapsed() < XDG_ACTIVATION_TOKEN_TIMEOUT
+                            });
+                            if token.is_some() {
+                                ActivateWindow::Yes
+                            } else {
+                                let config = self.niri.config.borrow();
+                                if config.debug.strict_new_window_focus_policy {
+                                    ActivateWindow::No
+                                } else {
+                                    ActivateWindow::Smart
+                                }
+                            }
+                        })
+                    };
 
                     let parent = toplevel
                         .parent()
