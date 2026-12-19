@@ -4,14 +4,14 @@ use std::fmt::Write;
 use std::iter::zip;
 use std::num::NonZeroU64;
 use std::os::fd::{AsFd, OwnedFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use std::{io, mem};
+use std::time::{Duration, SystemTime};
+use std::{fs, io, mem};
 
 use anyhow::{anyhow, bail, ensure, Context};
-use bytemuck::cast_slice_mut;
+use bytemuck::{bytes_of_mut, cast_slice_mut};
 use drm_ffi::drm_mode_modeinfo;
 use libc::dev_t;
 use niri_config::output::{MaxBpc, Modeline};
@@ -69,7 +69,10 @@ use crate::niri::{Niri, RedrawState, State};
 use crate::render_helpers::debug::draw_damage;
 use crate::render_helpers::renderer::AsGlesRenderer;
 use crate::render_helpers::{resources, shaders, RenderCtx, RenderTarget};
-use crate::utils::{get_monotonic_time, is_laptop_panel, logical_output, PanelOrientation};
+use crate::utils::icc::{DrmColorLut, IccProfile};
+use crate::utils::{
+    expand_home, get_monotonic_time, is_laptop_panel, logical_output, PanelOrientation,
+};
 
 const SUPPORTED_COLOR_FORMATS: [Fourcc; 8] = [
     Fourcc::Xrgb2101010,
@@ -390,7 +393,7 @@ struct Surface {
     compositor: GbmDrmCompositor,
     connector: connector::Handle,
     dmabuf_feedback: Option<SurfaceDmabufFeedback>,
-    gamma_props: Option<GammaProps>,
+    color_props: Option<ColorProps>,
     /// Gamma change to apply upon session resume.
     pending_gamma_change: Option<Option<Vec<u16>>>,
     /// Tracy frame that goes from vblank to vblank.
@@ -409,11 +412,19 @@ pub struct SurfaceDmabufFeedback {
     pub scanout: DmabufFeedback,
 }
 
-struct GammaProps {
+struct ColorProps {
     crtc: crtc::Handle,
     gamma_lut: property::Handle,
     gamma_lut_size: property::Handle,
-    previous_blob: Option<NonZeroU64>,
+    degamma_lut: Option<property::Handle>,
+    degamma_lut_size: Option<property::Handle>,
+    ctm: Option<property::Handle>,
+    gamma_blob: Option<NonZeroU64>,
+    degamma_blob: Option<NonZeroU64>,
+    ctm_blob: Option<NonZeroU64>,
+    icc_source: Option<(PathBuf, Option<SystemTime>)>,
+    icc_profile: Option<IccProfile>,
+    client_gamma: Option<Vec<u16>>,
 }
 
 struct ConnectorProperties<'a> {
@@ -712,19 +723,20 @@ impl Tty {
                             warn!("failed to get connector properties");
                         }
 
-                        if let Some(ramp) = surface.pending_gamma_change.take() {
-                            let ramp = ramp.as_deref();
-                            let res = if let Some(gamma_props) = &mut surface.gamma_props {
-                                gamma_props.set_gamma(&device.drm, ramp)
-                            } else {
-                                set_gamma_for_crtc(&device.drm, *crtc, ramp)
-                            };
-                            if let Err(err) = res {
-                                warn!("error applying pending gamma change: {err:?}");
+                        if let Some(color_props) = &mut surface.color_props {
+                            if let Err(err) = color_props.restore(&device.drm) {
+                                warn!("error restoring color pipeline: {err:?}");
                             }
-                        } else if let Some(gamma_props) = &surface.gamma_props {
-                            if let Err(err) = gamma_props.restore_gamma(&device.drm) {
-                                warn!("error restoring gamma: {err:?}");
+                            if let Some(ramp) = surface.pending_gamma_change.take() {
+                                if let Err(err) = color_props.set_client_gamma(&device.drm, ramp) {
+                                    warn!("error applying pending gamma change: {err:?}");
+                                }
+                            }
+                        } else if let Some(ramp) = surface.pending_gamma_change.take() {
+                            if let Err(err) =
+                                set_gamma_for_crtc(&device.drm, *crtc, ramp.as_deref())
+                            {
+                                warn!("error applying pending gamma change: {err:?}");
                             }
                         }
                     }
@@ -1340,18 +1352,30 @@ impl Tty {
             warn!("failed to get connector properties");
         }
 
-        let mut gamma_props = GammaProps::new(&device.drm, crtc)
-            .map_err(|err| debug!("couldn't get gamma properties: {err:?}"))
+        let mut color_props = ColorProps::new(&device.drm, crtc)
+            .map_err(|err| debug!("couldn't get color properties: {err:?}"))
             .ok();
 
-        // Reset gamma in case it was set before.
-        let res = if let Some(gamma_props) = &mut gamma_props {
-            gamma_props.set_gamma(&device.drm, None)
+        // Reset or apply configured ICC color pipeline.
+        if let Some(color_props) = &mut color_props {
+            if let Err(err) =
+                color_props.apply_icc_config(&device.drm, config.icc_profile.as_deref(), true)
+            {
+                warn!(
+                    "error applying ICC color pipeline for output {:?}: {err:?}",
+                    connector_name
+                );
+            }
         } else {
-            set_gamma_for_crtc(&device.drm, crtc, None)
-        };
-        if let Err(err) = res {
-            debug!("couldn't reset gamma: {err:?}");
+            if config.icc_profile.is_some() {
+                warn!(
+                    "output {:?}: CRTC lacks DRM color LUT properties; cannot apply icc-profile",
+                    connector_name
+                );
+            }
+            if let Err(err) = set_gamma_for_crtc(&device.drm, crtc, None) {
+                debug!("couldn't reset gamma: {err:?}");
+            }
         }
 
         let surface = device
@@ -1553,7 +1577,7 @@ impl Tty {
             connector: connector.handle(),
             compositor,
             dmabuf_feedback,
-            gamma_props,
+            color_props,
             pending_gamma_change: None,
             vblank_frame: None,
             vblank_frame_name,
@@ -1587,7 +1611,7 @@ impl Tty {
             return;
         };
 
-        let Some(surface) = device.surfaces.remove(&crtc) else {
+        let Some(mut surface) = device.surfaces.remove(&crtc) else {
             debug!("disconnecting connector for crtc: {crtc:?}");
 
             if let Some((conn, _)) = device
@@ -1611,6 +1635,10 @@ impl Tty {
         };
 
         debug!("disconnecting connector: {:?}", surface.name.connector);
+
+        if let Some(mut color_props) = surface.color_props.take() {
+            color_props.destroy_blobs(&device.drm);
+        }
 
         let output = niri
             .global_space
@@ -2097,8 +2125,8 @@ impl Tty {
             .context("missing device")?;
 
         let surface = device.surfaces.get(&crtc).context("missing surface")?;
-        if let Some(gamma_props) = &surface.gamma_props {
-            gamma_props.gamma_size(&device.drm)
+        if let Some(color_props) = &surface.color_props {
+            color_props.gamma_size(&device.drm)
         } else {
             let info = device
                 .drm
@@ -2126,11 +2154,10 @@ impl Tty {
             return Ok(());
         }
 
-        let ramp = ramp.as_deref();
-        if let Some(gamma_props) = &mut surface.gamma_props {
-            gamma_props.set_gamma(&device.drm, ramp)
+        if let Some(color_props) = &mut surface.color_props {
+            color_props.set_client_gamma(&device.drm, ramp)
         } else {
-            set_gamma_for_crtc(&device.drm, crtc, ramp)
+            set_gamma_for_crtc(&device.drm, crtc, ramp.as_deref())
         }
     }
 
@@ -2646,6 +2673,24 @@ impl Tty {
                     warn!("failed to get connector properties");
                 }
 
+                if let Some(color_props) = &mut surface.color_props {
+                    if let Err(err) = color_props.apply_icc_config(
+                        &device.drm,
+                        config.icc_profile.as_deref(),
+                        false,
+                    ) {
+                        warn!(
+                            "error applying ICC profile for output {:?}: {err:?}",
+                            surface.name.connector
+                        );
+                    }
+                } else if config.icc_profile.is_some() {
+                    warn!(
+                        "output {:?}: CRTC lacks DRM color LUT properties; cannot apply icc-profile",
+                        surface.name.connector
+                    );
+                }
+
                 let change_mode = surface.compositor.pending_mode() != mode;
 
                 let vrr_enabled = surface.compositor.vrr_enabled();
@@ -2821,10 +2866,13 @@ impl Tty {
     }
 }
 
-impl GammaProps {
+impl ColorProps {
     fn new(device: &DrmDevice, crtc: crtc::Handle) -> anyhow::Result<Self> {
         let mut gamma_lut = None;
         let mut gamma_lut_size = None;
+        let mut degamma_lut = None;
+        let mut degamma_lut_size = None;
+        let mut ctm = None;
 
         let props = device
             .get_properties(crtc)
@@ -2853,6 +2901,21 @@ impl GammaProps {
                     );
                     gamma_lut_size = Some(prop);
                 }
+                "DEGAMMA_LUT" => {
+                    if matches!(info.value_type(), property::ValueType::Blob) {
+                        degamma_lut = Some(prop);
+                    }
+                }
+                "DEGAMMA_LUT_SIZE" => {
+                    if matches!(info.value_type(), property::ValueType::UnsignedRange(_, _)) {
+                        degamma_lut_size = Some(prop);
+                    }
+                }
+                "CTM" => {
+                    if matches!(info.value_type(), property::ValueType::Blob) {
+                        ctm = Some(prop);
+                    }
+                }
                 _ => (),
             }
         }
@@ -2864,7 +2927,15 @@ impl GammaProps {
             crtc,
             gamma_lut,
             gamma_lut_size,
-            previous_blob: None,
+            degamma_lut,
+            degamma_lut_size,
+            ctm,
+            gamma_blob: None,
+            degamma_blob: None,
+            ctm_blob: None,
+            icc_source: None,
+            icc_profile: None,
+            client_gamma: None,
         })
     }
 
@@ -2874,88 +2945,299 @@ impl GammaProps {
         Ok(value as u32)
     }
 
-    fn set_gamma(&mut self, device: &DrmDevice, gamma: Option<&[u16]>) -> anyhow::Result<()> {
-        let _span = tracy_client::span!("GammaProps::set_gamma");
-
-        let blob = if let Some(gamma) = gamma {
-            let gamma_size = self
-                .gamma_size(device)
-                .context("error getting gamma size")? as usize;
-
-            ensure!(gamma.len() == gamma_size * 3, "wrong gamma length");
-
-            #[allow(non_camel_case_types)]
-            #[repr(C)]
-            #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-            pub struct drm_color_lut {
-                pub red: u16,
-                pub green: u16,
-                pub blue: u16,
-                pub reserved: u16,
-            }
-
-            let (red, rest) = gamma.split_at(gamma_size);
-            let (blue, green) = rest.split_at(gamma_size);
-            let mut data = zip(zip(red, blue), green)
-                .map(|((&red, &green), &blue)| drm_color_lut {
-                    red,
-                    green,
-                    blue,
-                    reserved: 0,
-                })
-                .collect::<Vec<_>>();
-            let data = cast_slice_mut(&mut data);
-
-            let blob = drm_ffi::mode::create_property_blob(device.as_fd(), data)
-                .context("error creating property blob")?;
-            NonZeroU64::new(u64::from(blob.blob_id))
-        } else {
-            None
-        };
-
-        {
-            let _span = tracy_client::span!("set_property");
-
-            let blob = blob.map(NonZeroU64::get).unwrap_or(0);
-            device
-                .set_property(
-                    self.crtc,
-                    self.gamma_lut,
-                    property::Value::Blob(blob).into(),
-                )
-                .context("error setting GAMMA_LUT")
-                .inspect_err(|_| {
-                    if blob != 0 {
-                        // Destroy the blob we just allocated.
-                        if let Err(err) = device.destroy_property_blob(blob) {
-                            warn!("error destroying GAMMA_LUT property blob: {err:?}");
-                        }
-                    }
-                })?;
-        }
-
-        if let Some(blob) = mem::replace(&mut self.previous_blob, blob) {
-            if let Err(err) = device.destroy_property_blob(blob.get()) {
-                warn!("error destroying previous GAMMA_LUT blob: {err:?}");
-            }
-        }
-
-        Ok(())
+    fn degamma_size(&self, device: &DrmDevice) -> anyhow::Result<u32> {
+        let prop = self
+            .degamma_lut_size
+            .context("missing DEGAMMA_LUT_SIZE property")?;
+        let value =
+            get_drm_property(device, self.crtc, prop).context("missing DEGAMMA_LUT_SIZE value")?;
+        Ok(value as u32)
     }
 
-    fn restore_gamma(&self, device: &DrmDevice) -> anyhow::Result<()> {
-        let _span = tracy_client::span!("GammaProps::restore_gamma");
+    fn create_blob(device: &DrmDevice, data: &mut [u8]) -> anyhow::Result<NonZeroU64> {
+        let blob = drm_ffi::mode::create_property_blob(device.as_fd(), data)
+            .context("error creating property blob")?;
+        NonZeroU64::new(u64::from(blob.blob_id)).context("DRM returned zero property blob ID")
+    }
 
-        let blob = self.previous_blob.map(NonZeroU64::get).unwrap_or(0);
+    fn destroy_blob(device: &DrmDevice, blob: Option<NonZeroU64>, name: &str) {
+        if let Some(blob) = blob {
+            if let Err(err) = device.destroy_property_blob(blob.get()) {
+                warn!("error destroying {name} property blob: {err:?}");
+            }
+        }
+    }
+
+    fn destroy_blobs(&mut self, device: &DrmDevice) {
+        Self::destroy_blob(device, self.gamma_blob.take(), "GAMMA_LUT");
+        Self::destroy_blob(device, self.degamma_blob.take(), "DEGAMMA_LUT");
+        Self::destroy_blob(device, self.ctm_blob.take(), "CTM");
+    }
+
+    fn commit_blobs(
+        &self,
+        device: &DrmDevice,
+        degamma: Option<NonZeroU64>,
+        ctm: Option<NonZeroU64>,
+        gamma: Option<NonZeroU64>,
+    ) -> anyhow::Result<()> {
+        let _span = tracy_client::span!("ColorProps::commit_blobs");
+
+        if device.is_atomic() {
+            let mut req = AtomicModeReq::new();
+            if let Some(prop) = self.degamma_lut {
+                let id = degamma.map(NonZeroU64::get).unwrap_or(0);
+                req.add_raw_property(self.crtc.into(), prop, property::Value::Blob(id).into());
+            }
+            if let Some(prop) = self.ctm {
+                let id = ctm.map(NonZeroU64::get).unwrap_or(0);
+                req.add_raw_property(self.crtc.into(), prop, property::Value::Blob(id).into());
+            }
+            let gamma_id = gamma.map(NonZeroU64::get).unwrap_or(0);
+            req.add_raw_property(
+                self.crtc.into(),
+                self.gamma_lut,
+                property::Value::Blob(gamma_id).into(),
+            );
+
+            match device.atomic_commit(AtomicCommitFlags::empty(), req) {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    debug!(
+                        "atomic commit for CRTC color pipeline failed ({err:?}); \
+                         falling back to set_property"
+                    );
+                }
+            }
+        }
+
+        if let Some(prop) = self.degamma_lut {
+            let id = degamma.map(NonZeroU64::get).unwrap_or(0);
+            device
+                .set_property(self.crtc, prop, property::Value::Blob(id).into())
+                .context("error setting DEGAMMA_LUT")?;
+        }
+        if let Some(prop) = self.ctm {
+            let id = ctm.map(NonZeroU64::get).unwrap_or(0);
+            device
+                .set_property(self.crtc, prop, property::Value::Blob(id).into())
+                .context("error setting CTM")?;
+        }
+        let gamma_id = gamma.map(NonZeroU64::get).unwrap_or(0);
         device
             .set_property(
                 self.crtc,
                 self.gamma_lut,
-                property::Value::Blob(blob).into(),
+                property::Value::Blob(gamma_id).into(),
             )
             .context("error setting GAMMA_LUT")?;
 
         Ok(())
+    }
+
+    fn build_client_gamma_blob(
+        &self,
+        device: &DrmDevice,
+        ramp: &[u16],
+    ) -> anyhow::Result<NonZeroU64> {
+        let gamma_size = self
+            .gamma_size(device)
+            .context("error getting gamma size")? as usize;
+        ensure!(ramp.len() == gamma_size * 3, "wrong gamma length");
+
+        let (red, rest) = ramp.split_at(gamma_size);
+        let (green, blue) = rest.split_at(gamma_size);
+        let mut data = zip(zip(red, green), blue)
+            .map(|((&red, &green), &blue)| DrmColorLut {
+                red,
+                green,
+                blue,
+                reserved: 0,
+            })
+            .collect::<Vec<_>>();
+        Self::create_blob(device, cast_slice_mut(&mut data))
+    }
+
+    fn apply_icc_config(
+        &mut self,
+        device: &DrmDevice,
+        path: Option<&Path>,
+        force: bool,
+    ) -> anyhow::Result<()> {
+        let _span = tracy_client::span!("ColorProps::apply_icc_config");
+
+        let resolved = match path {
+            Some(p) => {
+                let expanded = match expand_home(p) {
+                    Ok(Some(expanded)) => expanded,
+                    Ok(None) => p.to_path_buf(),
+                    Err(err) => {
+                        warn!("failed to expand ICC profile path {}: {err:?}", p.display());
+                        p.to_path_buf()
+                    }
+                };
+                let mtime = fs::metadata(&expanded).and_then(|m| m.modified()).ok();
+                Some((expanded, mtime))
+            }
+            None => None,
+        };
+
+        if !force && self.icc_source == resolved {
+            return Ok(());
+        }
+
+        let mut load_err = None;
+        let new_profile = match &resolved {
+            Some((resolved_path, _)) => match IccProfile::from_file(resolved_path) {
+                Ok(profile) => {
+                    info!("loaded ICC profile {}", resolved_path.display());
+                    Some(profile)
+                }
+                Err(err) => {
+                    load_err = Some(err);
+                    None
+                }
+            },
+            None => None,
+        };
+
+        self.icc_source = resolved;
+        self.icc_profile = new_profile;
+
+        let apply_res = self.apply_color_pipeline(device);
+        if let Some(err) = load_err {
+            return Err(err);
+        }
+        apply_res
+    }
+
+    fn apply_color_pipeline(&mut self, device: &DrmDevice) -> anyhow::Result<()> {
+        let _span = tracy_client::span!("ColorProps::apply_color_pipeline");
+
+        let (new_degamma, new_ctm, new_gamma) = if let Some(icc) = &self.icc_profile {
+            if self.degamma_lut.is_none()
+                || self.degamma_lut_size.is_none()
+                || self.ctm.is_none()
+            {
+                bail!("CRTC does not expose DEGAMMA_LUT + CTM required for ICC color management");
+            }
+
+            let degamma_size = self.degamma_size(device)? as usize;
+            let gamma_size = self.gamma_size(device)? as usize;
+            ensure!(degamma_size >= 2, "invalid DEGAMMA_LUT_SIZE {degamma_size}");
+            ensure!(gamma_size >= 2, "invalid GAMMA_LUT_SIZE {gamma_size}");
+
+            let mut degamma_data = icc.build_degamma_lut(degamma_size);
+            let degamma_blob = Self::create_blob(device, cast_slice_mut(&mut degamma_data))
+                .context("error creating DEGAMMA_LUT blob")?;
+
+            let mut ctm_data = icc.drm_ctm();
+            let ctm_blob = match Self::create_blob(device, bytes_of_mut(&mut ctm_data)) {
+                Ok(blob) => blob,
+                Err(err) => {
+                    Self::destroy_blob(device, Some(degamma_blob), "DEGAMMA_LUT");
+                    return Err(err).context("error creating CTM blob");
+                }
+            };
+
+            let mut gamma_data = match icc.build_gamma_lut(gamma_size, self.client_gamma.as_deref())
+            {
+                Ok(data) => data,
+                Err(err) => {
+                    Self::destroy_blob(device, Some(degamma_blob), "DEGAMMA_LUT");
+                    Self::destroy_blob(device, Some(ctm_blob), "CTM");
+                    return Err(err);
+                }
+            };
+            let gamma_blob = match Self::create_blob(device, cast_slice_mut(&mut gamma_data)) {
+                Ok(blob) => blob,
+                Err(err) => {
+                    Self::destroy_blob(device, Some(degamma_blob), "DEGAMMA_LUT");
+                    Self::destroy_blob(device, Some(ctm_blob), "CTM");
+                    return Err(err).context("error creating GAMMA_LUT blob");
+                }
+            };
+
+            debug!(
+                "applying ICC hardware color pipeline (degamma={degamma_size}, gamma={gamma_size}, ctm={:?})",
+                icc.ctm()
+            );
+
+            (Some(degamma_blob), Some(ctm_blob), Some(gamma_blob))
+        } else {
+            let gamma_blob = match self.client_gamma.as_deref() {
+                Some(ramp) => Some(self.build_client_gamma_blob(device, ramp)?),
+                None => None,
+            };
+            (None, None, gamma_blob)
+        };
+
+        if let Err(err) = self.commit_blobs(device, new_degamma, new_ctm, new_gamma) {
+            Self::destroy_blob(device, new_degamma, "DEGAMMA_LUT");
+            Self::destroy_blob(device, new_ctm, "CTM");
+            Self::destroy_blob(device, new_gamma, "GAMMA_LUT");
+            return Err(err);
+        }
+
+        let old_degamma = mem::replace(&mut self.degamma_blob, new_degamma);
+        let old_ctm = mem::replace(&mut self.ctm_blob, new_ctm);
+        let old_gamma = mem::replace(&mut self.gamma_blob, new_gamma);
+        Self::destroy_blob(device, old_degamma, "DEGAMMA_LUT");
+        Self::destroy_blob(device, old_ctm, "CTM");
+        Self::destroy_blob(device, old_gamma, "GAMMA_LUT");
+
+        Ok(())
+    }
+
+    fn set_client_gamma(
+        &mut self,
+        device: &DrmDevice,
+        ramp: Option<Vec<u16>>,
+    ) -> anyhow::Result<()> {
+        let _span = tracy_client::span!("ColorProps::set_client_gamma");
+
+        let gamma_size = self
+            .gamma_size(device)
+            .context("error getting gamma size")? as usize;
+        if let Some(ramp) = &ramp {
+            ensure!(ramp.len() == gamma_size * 3, "wrong gamma length");
+        }
+
+        let new_gamma = if let Some(icc) = &self.icc_profile {
+            let mut gamma_data = icc.build_gamma_lut(gamma_size, ramp.as_deref())?;
+            Some(
+                Self::create_blob(device, cast_slice_mut(&mut gamma_data))
+                    .context("error creating GAMMA_LUT blob")?,
+            )
+        } else if let Some(ramp) = &ramp {
+            Some(self.build_client_gamma_blob(device, ramp)?)
+        } else {
+            None
+        };
+
+        let blob_id = new_gamma.map(NonZeroU64::get).unwrap_or(0);
+        if let Err(err) = device
+            .set_property(
+                self.crtc,
+                self.gamma_lut,
+                property::Value::Blob(blob_id).into(),
+            )
+            .context("error setting GAMMA_LUT")
+        {
+            Self::destroy_blob(device, new_gamma, "GAMMA_LUT");
+            return Err(err);
+        }
+
+        let old_gamma = mem::replace(&mut self.gamma_blob, new_gamma);
+        Self::destroy_blob(device, old_gamma, "GAMMA_LUT");
+        self.client_gamma = ramp;
+
+        Ok(())
+    }
+
+    fn restore(&self, device: &DrmDevice) -> anyhow::Result<()> {
+        let _span = tracy_client::span!("ColorProps::restore");
+        self.commit_blobs(device, self.degamma_blob, self.ctm_blob, self.gamma_blob)
     }
 }
 
