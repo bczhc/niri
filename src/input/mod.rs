@@ -3154,6 +3154,39 @@ impl State {
                 }
             }
 
+            if button == Some(MouseButton::Left) && !pointer.is_grabbed() && !is_overview_open {
+                let mod_down = modifiers_from_state(mods).contains(mod_key.to_modifiers());
+                if mod_down {
+                    let location = pointer.current_location();
+                    let pos = self.niri.effective_cursor_pos(location);
+                    if let Some((output, pos_within_output)) = self.niri.output_under(pos) {
+                        if let Some(mapped) = self
+                            .niri
+                            .layout
+                            .floating_passthrough_window_under(output, pos_within_output)
+                        {
+                            let window = mapped.window.clone();
+                            let start_data = PointerGrabStartData {
+                                focus: None,
+                                button: button_code,
+                                location,
+                            };
+                            let start_data = PointerOrTouchStartData::Pointer(start_data);
+                            let icon = CursorIcon::Grabbing;
+                            if let Some(grab) =
+                                MoveGrab::new(self, start_data, window, false, Some(icon))
+                            {
+                                pointer.set_grab(self, grab, serial, Focus::Clear);
+                                self.niri
+                                    .cursor_manager
+                                    .set_cursor_image(CursorImageStatus::Named(icon));
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+
             if let Some(mapped) = self.niri.window_under_cursor() {
                 let window = mapped.window.clone();
 

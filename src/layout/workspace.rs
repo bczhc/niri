@@ -1776,6 +1776,22 @@ impl<W: LayoutElement> Workspace<W> {
         self.scrolling.start_open_animation(id) || self.floating.start_open_animation(id)
     }
 
+    pub fn floating_passthrough_window_under(&self, pos: Point<f64, Logical>) -> Option<&W> {
+        let base_visible = self.is_floating_visible();
+        self.floating
+            .tiles_with_render_positions()
+            .find_map(|(tile, tile_pos)| {
+                if tile.window().rules().input_passthrough == Some(true)
+                    && (base_visible || tile.window().rules().float_above_fullscreen == Some(true))
+                    && tile.hit_ignoring_passthrough(pos - tile_pos).is_some()
+                {
+                    Some(tile.window())
+                } else {
+                    None
+                }
+            })
+    }
+
     pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<(&W, HitType)> {
         // This logic is consistent with tiles_with_render_positions().
         let base_visible = self.is_floating_visible();

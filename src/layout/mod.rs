@@ -2406,6 +2406,16 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     /// Returns the window under the cursor and the hit type.
+    pub fn floating_passthrough_window_under(
+        &self,
+        output: &Output,
+        pos_within_output: Point<f64, Logical>,
+    ) -> Option<&W> {
+        let mon = self.monitor_for_output(output)?;
+        let ws = mon.active_workspace_ref();
+        ws.floating_passthrough_window_under(pos_within_output)
+    }
+
     pub fn window_under(
         &self,
         output: &Output,

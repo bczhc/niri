@@ -899,12 +899,16 @@ impl<W: LayoutElement> Tile<W> {
     }
 
     pub fn hit(&self, point: Point<f64, Logical>) -> Option<HitType> {
-        let offset = self.bob_offset();
-        let point = point - offset;
-
         if self.window.rules().input_passthrough == Some(true) {
             return None;
         }
+
+        self.hit_ignoring_passthrough(point)
+    }
+
+    pub fn hit_ignoring_passthrough(&self, point: Point<f64, Logical>) -> Option<HitType> {
+        let offset = self.bob_offset();
+        let point = point - offset;
 
         if self.is_in_input_region(point) {
             let win_pos = self.buf_loc() + offset;
