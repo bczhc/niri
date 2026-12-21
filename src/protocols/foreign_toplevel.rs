@@ -21,6 +21,7 @@ use smithay::wayland::shell::xdg::{
     ToplevelState, ToplevelStateSet, XdgToplevelSurfaceRoleAttributes
 };
 
+use crate::layout::LayoutElement as _;
 use crate::niri::State;
 use crate::window::mapped::MappedId;
 use crate::utils::with_toplevel_role_and_current;
@@ -97,7 +98,12 @@ pub fn refresh(state: &mut State) {
 
     // Handle closed windows.
     protocol_state.toplevels.retain(|surface, data| {
-        if state.niri.layout.find_window_and_output(surface).is_some() {
+        if state
+            .niri
+            .layout
+            .find_window_and_output(surface)
+            .is_some_and(|(mapped, _)| mapped.is_focusable())
+        {
             return true;
         }
 
@@ -118,6 +124,10 @@ pub fn refresh(state: &mut State) {
     // the previous window and only then activate the newly focused window.
     let mut focused = None;
     state.niri.layout.with_windows(|mapped, output, _, _| {
+        if !mapped.is_focusable() {
+            return;
+        }
+
         let toplevel = mapped.toplevel();
         let wl_surface = toplevel.wl_surface();
         with_toplevel_role_and_current(toplevel, |role, cur| {

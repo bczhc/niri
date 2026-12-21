@@ -589,6 +589,9 @@ impl WindowMru {
             let on_current_workspace = on_current_output && mon.active_workspace_idx() == ws_idx;
 
             for mapped in ws.windows() {
+                if !mapped.is_focusable() {
+                    continue;
+                }
                 let mut thumbnail = Thumbnail::from_mapped(mapped, niri.clock.clone(), config);
                 thumbnail.on_current_output = on_current_output;
                 thumbnail.on_current_workspace = on_current_workspace;
@@ -1078,6 +1081,14 @@ impl WindowMruUi {
         let UiState::Open(inner) = &mut self.state else {
             return;
         };
+        if layout
+            .windows()
+            .find(|(_, m)| m.id() == id)
+            .is_some_and(|(_, m)| !m.is_focusable())
+        {
+            self.remove_window(id);
+            return;
+        }
         inner.update_window(layout, id);
     }
 
