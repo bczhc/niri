@@ -1918,8 +1918,9 @@ impl<W: LayoutElement> Workspace<W> {
         self.scrolling.insert_hint_area(position)
     }
 
-    pub fn view_offset_gesture_begin(&mut self, is_touchpad: bool) {
-        self.scrolling.view_offset_gesture_begin(is_touchpad);
+    pub fn view_offset_gesture_begin(&mut self, is_touchpad: bool, use_velocity: bool) {
+        self.scrolling
+            .view_offset_gesture_begin(is_touchpad, use_velocity);
     }
 
     pub fn view_offset_gesture_update(

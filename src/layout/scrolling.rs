@@ -135,6 +135,8 @@ pub(super) struct ViewGesture {
     stationary_view_offset: f64,
     /// Whether the gesture is controlled by the touchpad.
     is_touchpad: bool,
+    /// Whether to take gesture velocity into account when ending the gesture.
+    use_velocity: bool,
 
     // If this gesture is for drag-and-drop scrolling, this is the last event's unadjusted
     // timestamp.
@@ -3041,7 +3043,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         None
     }
 
-    pub fn view_offset_gesture_begin(&mut self, is_touchpad: bool) {
+    pub fn view_offset_gesture_begin(&mut self, is_touchpad: bool, use_velocity: bool) {
         if self.columns.is_empty() {
             return;
         }
@@ -3057,6 +3059,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             delta_from_tracker: self.view_offset.current(),
             stationary_view_offset: self.view_offset.stationary(),
             is_touchpad,
+            use_velocity,
             dnd_last_event_time: None,
             dnd_nonzero_start_time: None,
         };
@@ -3080,6 +3083,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             delta_from_tracker: self.view_offset.current(),
             stationary_view_offset: self.view_offset.stationary(),
             is_touchpad: false,
+            use_velocity: true,
             dnd_last_event_time: Some(self.clock.now_unadjusted()),
             dnd_nonzero_start_time: None,
         };
@@ -3219,7 +3223,11 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         } else {
             1.
         };
-        let velocity = gesture.tracker.velocity() * norm_factor;
+        let velocity = if gesture.use_velocity {
+            gesture.tracker.velocity() * norm_factor
+        } else {
+            0.
+        };
         let pos = gesture.tracker.pos() * norm_factor;
         let current_view_offset = pos + gesture.delta_from_tracker;
 
@@ -3229,7 +3237,11 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         }
 
         // Figure out where the gesture would stop after deceleration.
-        let end_pos = gesture.tracker.projected_end_pos() * norm_factor;
+        let end_pos = if gesture.use_velocity {
+            gesture.tracker.projected_end_pos() * norm_factor
+        } else {
+            pos
+        };
         let target_view_offset = end_pos + gesture.delta_from_tracker;
 
         // Compute the snapping points. These are where the view aligns with column boundaries on

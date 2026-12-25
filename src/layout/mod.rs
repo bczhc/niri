@@ -3896,7 +3896,12 @@ impl<W: LayoutElement> Layout<W> {
         }
     }
 
-    pub fn workspace_switch_gesture_begin(&mut self, output: &Output, is_touchpad: bool) {
+    pub fn workspace_switch_gesture_begin(
+        &mut self,
+        output: &Output,
+        is_touchpad: bool,
+        use_velocity: bool,
+    ) {
         let monitors = match &mut self.monitor_set {
             MonitorSet::Normal { monitors, .. } => monitors,
             MonitorSet::NoOutputs { .. } => unreachable!(),
@@ -3909,7 +3914,7 @@ impl<W: LayoutElement> Layout<W> {
                 continue;
             }
 
-            monitor.workspace_switch_gesture_begin(is_touchpad);
+            monitor.workspace_switch_gesture_begin(is_touchpad, use_velocity);
         }
     }
 
@@ -3959,6 +3964,7 @@ impl<W: LayoutElement> Layout<W> {
         output: &Output,
         workspace_idx: Option<usize>,
         is_touchpad: bool,
+        use_velocity: bool,
     ) {
         let monitors = match &mut self.monitor_set {
             MonitorSet::Normal { monitors, .. } => monitors,
@@ -3975,7 +3981,7 @@ impl<W: LayoutElement> Layout<W> {
                     continue;
                 }
 
-                ws.view_offset_gesture_begin(is_touchpad);
+                ws.view_offset_gesture_begin(is_touchpad, use_velocity);
             }
         }
     }
