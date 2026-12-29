@@ -810,7 +810,11 @@ impl State {
             || env::var_os("DISPLAY").is_some();
 
         let mut backend = if headless {
-            let headless = Headless::new();
+            let headless = if create_wayland_socket {
+                Headless::new(event_loop.clone())
+            } else {
+                Headless::default()
+            };
             Backend::Headless(headless)
         } else if has_display {
             let winit = Winit::new(config.clone(), event_loop.clone())?;
@@ -840,6 +844,10 @@ impl State {
             spawner,
         };
 
+        // Create any declaratively-configured virtual outputs early, so that options like
+        // `focus-at-startup` can target them.
+        state.create_virtual_outputs_from_config();
+
         // Load the xkb_file config option if set by the user.
         state.load_xkb_file();
         // Initialize some IPC server state.
@@ -848,6 +856,67 @@ impl State {
         state.focus_default_monitor();
 
         Ok(state)
+    }
+
+    fn create_virtual_outputs_from_config(&mut self) {
+        let names = {
+            let config = self.niri.config.borrow();
+            config
+                .outputs
+                .0
+                .iter()
+                .filter(|o| o.create_virtual)
+                .map(|o| o.name.clone())
+                .collect::<Vec<_>>()
+        };
+
+        if names.is_empty() {
+            return;
+        }
+
+        if matches!(&self.backend, Backend::Winit(_)) {
+            warn!(
+                "config requests virtual outputs, but the Winit backend does not support them"
+            );
+            return;
+        }
+
+        for name in names {
+            // Skip if an output with this name already exists.
+            //
+            // We check both the compositor output list (connected outputs) and the IPC output
+            // state, because virtual outputs can exist while being currently disconnected (`off`).
+            let exists = self
+                .niri
+                .global_space
+                .outputs()
+                .any(|o| o.name() == name)
+                || self
+                    .backend
+                    .ipc_outputs()
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .any(|o| o.name == name);
+            if exists {
+                continue;
+            }
+
+            match self.backend.create_virtual_output(
+                &mut self.niri,
+                1920,
+                1080,
+                60,
+                Some(name.clone()),
+            ) {
+                Ok(created) => {
+                    info!("created virtual output from config: {created}");
+                }
+                Err(err) => {
+                    warn!("error creating virtual output '{name}' from config: {err}");
+                }
+            }
+        }
     }
 
     pub fn refresh_and_flush_clients(&mut self) {
@@ -2099,6 +2168,8 @@ impl State {
     }
 
     pub fn reload_output_config(&mut self) {
+        self.create_virtual_outputs_from_config();
+
         let mut resized_outputs = vec![];
         let mut recolored_outputs = vec![];
 
@@ -6081,6 +6152,9 @@ impl Niri {
         // When niri stops queueing redraws in response to guaranteed-invisible windows, this
         // workaround will stop working, so we'll need to do it properly then (by keeping the frame
         // callback timer going through some other means).
+        // Virtual outputs have no scanout pass to assign a primary output.
+        // Keep the normal per-refresh throttling and monitor power checks.
+        let is_virtual = crate::backend::VirtualOutputMarker::is_virtual(output);
         let ignore_primary_output = Cell::new(false);
 
         let should_send = |surface: &WlSurface, states: &SurfaceData| {
@@ -6128,6 +6202,9 @@ impl Niri {
                 continue;
             }
 
+            if is_virtual {
+                ignore_primary_output.set(true);
+            }
             mapped.send_frame(output, frame_callback_time, None, should_send);
 
             ignore_primary_output.set(false);
@@ -6138,6 +6215,7 @@ impl Niri {
             return;
         }
 
+        ignore_primary_output.set(is_virtual);
         for surface in layer_map_for_output(output).layers() {
             surface.send_frame(output, frame_callback_time, None, should_send);
         }
@@ -6153,6 +6231,7 @@ impl Niri {
             }
         }
 
+        ignore_primary_output.set(false);
         if let Some(surface) = self.dnd_icon.as_ref().map(|icon| &icon.surface) {
             send_frames_surface_tree(surface, output, frame_callback_time, None, should_send);
         }

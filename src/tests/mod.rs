@@ -16,5 +16,6 @@ mod pointer_constraints;
 mod pointer_warping;
 mod remove_output;
 mod transactions;
+mod virtual_output;
 mod virtual_pointer;
 mod window_opening;
