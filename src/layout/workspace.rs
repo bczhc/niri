@@ -2057,7 +2057,6 @@ impl<W: LayoutElement> Workspace<W> {
         self.scrolling.unlock_view_lock()
     }
 
-    #[cfg(test)]
     pub fn scrolling(&self) -> &ScrollingSpace<W> {
         &self.scrolling
     }
