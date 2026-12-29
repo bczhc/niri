@@ -17,7 +17,13 @@ use super::Fixture;
 
 wayland_client::delegate_noop!(State: WlRegion);
 
-type Focus = Arc<Mutex<Option<WlSurface>>>;
+#[derive(Default)]
+struct PointerLog {
+    surface: Option<WlSurface>,
+    presses: Vec<WlSurface>,
+}
+
+type Focus = Arc<Mutex<PointerLog>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ConstraintEvent {
@@ -38,9 +44,16 @@ impl Dispatch<WlPointer, Focus> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        let mut log = focus.lock().unwrap();
         match event {
-            wl_pointer::Event::Enter { surface, .. } => *focus.lock().unwrap() = Some(surface),
-            wl_pointer::Event::Leave { .. } => *focus.lock().unwrap() = None,
+            wl_pointer::Event::Enter { surface, .. } => log.surface = Some(surface),
+            wl_pointer::Event::Leave { .. } => log.surface = None,
+            wl_pointer::Event::Button { state, .. }
+                if state == wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed) =>
+            {
+                let surface = log.surface.clone().unwrap();
+                log.presses.push(surface);
+            }
             _ => (),
         }
     }
@@ -150,7 +163,7 @@ fn check_lock(request_before_enter: bool) {
 
     f.niri_state().move_cursor(Point::from((960., 540.)));
     f.double_roundtrip(id);
-    assert_eq!(focus.lock().unwrap().as_ref(), Some(&overlay));
+    assert_eq!(focus.lock().unwrap().surface.as_ref(), Some(&overlay));
     assert_eq!(keyboard_focus(&mut f, id), Some(overlay.clone()));
 
     let mut lock = request_before_enter.then(request);
@@ -162,7 +175,7 @@ fn check_lock(request_before_enter: bool) {
         lock = Some(request());
         f.double_roundtrip(id);
     }
-    assert_eq!(focus.lock().unwrap().as_ref(), Some(&game));
+    assert_eq!(focus.lock().unwrap().surface.as_ref(), Some(&game));
     assert_eq!(keyboard_focus(&mut f, id), Some(overlay));
     let before = std::mem::take(&mut *events.lock().unwrap());
 
@@ -173,7 +186,7 @@ fn check_lock(request_before_enter: bool) {
     assert_eq!(keyboard_focus(&mut f, id), Some(game.clone()));
     f.niri_state().move_cursor(Point::from((201., 200.)));
     f.double_roundtrip(id);
-    assert_eq!(focus.lock().unwrap().as_ref(), Some(&game));
+    assert_eq!(focus.lock().unwrap().surface.as_ref(), Some(&game));
     let after = std::mem::take(&mut *events.lock().unwrap());
     lock.unwrap().destroy();
     f.double_roundtrip(id);
@@ -209,7 +222,7 @@ fn check_focus_cycle(lifetime: Lifetime, confine: bool) {
     f.niri_state().move_cursor(Point::from((200., 200.)));
     f.double_roundtrip(id);
     assert_eq!(keyboard_focus(&mut f, id), Some(game.clone()));
-    assert_eq!(focus.lock().unwrap().as_ref(), Some(&game));
+    assert_eq!(focus.lock().unwrap().surface.as_ref(), Some(&game));
 
     let client = f.client(id);
     let constraints = client.state.pointer_constraints.as_ref().unwrap();
@@ -227,13 +240,13 @@ fn check_focus_cycle(lifetime: Lifetime, confine: bool) {
     f.niri().layout.focus_floating();
     f.double_roundtrip(id);
     assert_eq!(keyboard_focus(&mut f, id), Some(overlay));
-    assert_eq!(focus.lock().unwrap().as_ref(), Some(&game));
+    assert_eq!(focus.lock().unwrap().surface.as_ref(), Some(&game));
     let away = take();
 
     f.niri().layout.focus_tiling();
     f.double_roundtrip(id);
     assert_eq!(keyboard_focus(&mut f, id), Some(game.clone()));
-    assert_eq!(focus.lock().unwrap().as_ref(), Some(&game));
+    assert_eq!(focus.lock().unwrap().surface.as_ref(), Some(&game));
     let back = take();
     f.niri_state().move_cursor(Point::from((201., 200.)));
     f.double_roundtrip(id);
@@ -304,7 +317,7 @@ fn check_hint(change_focus: bool) {
     f.double_roundtrip(id);
     let handle = f.niri().seat.get_pointer().unwrap();
     assert_eq!(handle.current_location(), start);
-    assert_eq!(focus.lock().unwrap().as_ref(), Some(&game));
+    assert_eq!(focus.lock().unwrap().surface.as_ref(), Some(&game));
     assert_eq!(events.lock().unwrap().len(), 1);
     if change_focus {
         f.niri().layout.focus_floating();
@@ -318,10 +331,10 @@ fn check_hint(change_focus: bool) {
     f.double_roundtrip(id);
     if change_focus {
         assert_eq!(handle.current_location(), start);
-        assert_eq!(focus.lock().unwrap().as_ref(), Some(&game));
+        assert_eq!(focus.lock().unwrap().surface.as_ref(), Some(&game));
     } else {
         assert_ne!(handle.current_location(), start);
-        assert_eq!(focus.lock().unwrap().as_ref(), Some(&overlay));
+        assert_eq!(focus.lock().unwrap().surface.as_ref(), Some(&overlay));
     }
 }
 
@@ -362,7 +375,7 @@ fn inactive_game_cannot_consume_another_windows_hint() {
     let center = Point::from((960., 540.));
     f.niri_state().move_cursor(center);
     f.double_roundtrip(id);
-    assert_eq!(focus.lock().unwrap().as_ref(), Some(&overlay));
+    assert_eq!(focus.lock().unwrap().surface.as_ref(), Some(&overlay));
     let second = lock(&overlay);
     f.double_roundtrip(id);
     second.set_cursor_position_hint(50., 50.);
@@ -422,7 +435,7 @@ fn focus_return_respects_updated_constraint_region() {
     f.niri().layout.focus_tiling();
     f.double_roundtrip(id);
     assert_eq!(keyboard_focus(&mut f, id), Some(game.clone()));
-    assert_eq!(focus.lock().unwrap().as_ref(), Some(&game));
+    assert_eq!(focus.lock().unwrap().surface.as_ref(), Some(&game));
     assert_eq!(
         f.niri().seat.get_pointer().unwrap().current_location(),
         start
@@ -432,4 +445,206 @@ fn focus_return_respects_updated_constraint_region() {
     f.niri_state().move_cursor(Point::from((400., 400.)));
     f.double_roundtrip(id);
     assert_eq!(take(), [ConstraintEvent::Locked]);
+}
+
+fn add_notification(f: &mut Fixture, id: ClientId) -> WlSurface {
+    use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+    use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
+
+    use super::client::{LayerConfigureProps, LayerMargin};
+
+    let layer = f
+        .client(id)
+        .create_layer(None, Layer::Overlay, "notification");
+    let surface = layer.surface.clone();
+    layer.set_configure_props(LayerConfigureProps {
+        size: Some((300, 200)),
+        anchor: Some(Anchor::Left | Anchor::Top),
+        margin: Some(LayerMargin {
+            left: 810,
+            top: 140,
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    layer.commit();
+    f.roundtrip(id);
+    let layer = f.client(id).layer(&surface);
+    layer.attach_new_buffer();
+    layer.set_size(300, 200);
+    layer.ack_last_and_commit();
+    f.double_roundtrip(id);
+    f.niri_complete_animations();
+    f.double_roundtrip(id);
+    surface
+}
+
+// #4192: confine movement to the game's input area, not its unobscured pixels.
+fn check_overlay(notification: bool) {
+    use wl_pointer::ButtonState;
+
+    let (mut f, id, game, floating, pointer, focus) = set_up();
+    f.niri().layout.focus_tiling();
+    f.double_roundtrip(id);
+    let (overlay, y) = if notification {
+        (add_notification(&mut f, id), 240.)
+    } else {
+        (floating, 540.)
+    };
+    f.niri_state().move_cursor(Point::from((780., y)));
+    f.double_roundtrip(id);
+    assert_eq!(keyboard_focus(&mut f, id), Some(game.clone()));
+    assert_eq!(focus.lock().unwrap().surface.as_ref(), Some(&game));
+    let client = f.client(id);
+    let events = ConstraintEvents::default();
+    let vp = client.state.virtual_pointer();
+    let region = client
+        .state
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_region(&client.qh, ());
+    region.add(700, 100, 500, 600);
+    let confine = client
+        .state
+        .pointer_constraints
+        .as_ref()
+        .unwrap()
+        .confine_pointer(
+            &game,
+            &pointer,
+            Some(&region),
+            Lifetime::Persistent,
+            &client.qh,
+            events.clone(),
+        );
+    region.destroy();
+    f.double_roundtrip(id);
+    let handle = f.niri().seat.get_pointer().unwrap();
+    let step = |f: &mut Fixture, dx: f64, dy: f64| {
+        vp.motion(0, dx, dy);
+        vp.frame();
+        f.double_roundtrip(id);
+        handle.current_location()
+    };
+    // Cross the edge in small increments so we cannot jump over the obstruction.
+    for x in (790..=960).step_by(10) {
+        assert_eq!(step(&mut f, 10., 0.), Point::from((x as f64, y)));
+    }
+    assert_eq!(focus.lock().unwrap().surface.as_ref(), Some(&overlay));
+    assert_eq!(keyboard_focus(&mut f, id), Some(game.clone()));
+    // The overlay should not be an escape hatch out of the parent's region.
+    assert_eq!(step(&mut f, 400., 0.), Point::from((960., y)));
+    assert_eq!(step(&mut f, 180., 0.), Point::from((1140., y)));
+    assert_eq!(focus.lock().unwrap().surface.as_ref(), Some(&game));
+    use ConstraintEvent::{Confined, Unconfined};
+    assert_eq!(*events.lock().unwrap(), [Confined, Unconfined, Confined]);
+    assert_eq!(step(&mut f, -180., 0.), Point::from((960., y)));
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        vp.button(0, 0x110, state);
+        vp.frame();
+        f.double_roundtrip(id);
+    }
+    assert_eq!(focus.lock().unwrap().presses, [overlay.clone()]);
+    if !notification {
+        assert_eq!(keyboard_focus(&mut f, id), Some(overlay));
+        // A real keyboard-focus change releases the old game's bounds.
+        assert_eq!(step(&mut f, 400., 0.), Point::from((1360., y)));
+    }
+    confine.destroy();
+    f.double_roundtrip(id);
+    if notification {
+        assert_eq!(step(&mut f, 400., 0.), Point::from((1360., y)));
+    }
+}
+
+#[test]
+fn confine_across_floating_window() {
+    check_overlay(false);
+}
+
+#[test]
+fn confine_across_notification() {
+    check_overlay(true);
+}
+
+// A separate shell client may map and dismiss a notification under a
+// stationary pointer. The game's surface input region still bounds movement
+// when the confine request does not specify a smaller region.
+#[test]
+fn notification_appearing_under_confined_pointer() {
+    use ConstraintEvent::{Confined, Unconfined};
+
+    let (mut f, id, game, _, pointer, game_focus) = set_up();
+    let shell_id = f.add_client();
+    let shell = f.client(shell_id);
+    let shell_focus = Focus::default();
+    let seat = shell.state.seats.keys().next().unwrap();
+    let _shell_pointer = seat.get_pointer(&shell.qh, shell_focus.clone());
+    f.niri().layout.focus_tiling();
+    f.double_roundtrip(id);
+    let client = f.client(id);
+    let area = client
+        .state
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_region(&client.qh, ());
+    area.add(700, 100, 350, 400);
+    game.set_input_region(Some(&area));
+    game.commit();
+    area.destroy();
+    f.double_roundtrip(id);
+    let center = Point::from((960., 240.));
+    f.niri_state().move_cursor(center);
+    f.double_roundtrip(id);
+    let client = f.client(id);
+    let vp = client.state.virtual_pointer();
+    let events = ConstraintEvents::default();
+    let confine = client
+        .state
+        .pointer_constraints
+        .as_ref()
+        .unwrap()
+        .confine_pointer(
+            &game,
+            &pointer,
+            None,
+            Lifetime::Persistent,
+            &client.qh,
+            events.clone(),
+        );
+    f.double_roundtrip(id);
+    assert_eq!(*events.lock().unwrap(), [Confined]);
+
+    let notification = add_notification(&mut f, shell_id);
+    f.double_roundtrip(id);
+    assert_eq!(keyboard_focus(&mut f, id), Some(game.clone()));
+    assert!(game_focus.lock().unwrap().surface.is_none());
+    assert_eq!(
+        shell_focus.lock().unwrap().surface.as_ref(),
+        Some(&notification)
+    );
+    let handle = f.niri().seat.get_pointer().unwrap();
+
+    // This point is still in the notification, but outside the game's input area.
+    vp.motion(0, 120., 0.);
+    vp.frame();
+    f.double_roundtrip(id);
+    assert_eq!(handle.current_location(), center);
+    vp.motion(0, 10., 10.);
+    vp.frame();
+    f.double_roundtrip(id);
+    assert_eq!(handle.current_location(), Point::from((970., 250.)));
+
+    let layer = f.client(shell_id).layer(&notification);
+    layer.attach_null();
+    layer.commit();
+    f.double_roundtrip(shell_id);
+    f.double_roundtrip(id);
+    assert_eq!(game_focus.lock().unwrap().surface.as_ref(), Some(&game));
+    assert!(shell_focus.lock().unwrap().surface.is_none());
+    assert_eq!(*events.lock().unwrap(), [Confined, Unconfined, Confined]);
+    confine.destroy();
+    f.double_roundtrip(id);
 }
