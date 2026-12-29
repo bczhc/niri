@@ -1677,6 +1677,7 @@ mod tests {
                                 _10,
                             ),
                         ),
+                        icc_profile: None,
                         mode: Some(
                             Mode {
                                 custom: false,
@@ -1725,6 +1726,7 @@ mod tests {
                         transform: Normal,
                         position: None,
                         max_bpc: None,
+                        icc_profile: None,
                         mode: Some(
                             Mode {
                                 custom: true,
@@ -1754,6 +1756,7 @@ mod tests {
                         transform: Normal,
                         position: None,
                         max_bpc: None,
+                        icc_profile: None,
                         mode: None,
                         modeline: Some(
                             Modeline {

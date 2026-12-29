@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use knuffel::ast::SpannedNode;
@@ -63,6 +64,8 @@ pub struct Output {
     pub position: Option<Position>,
     #[knuffel(child, unwrap(argument))]
     pub max_bpc: Option<MaxBpc>,
+    #[knuffel(child, unwrap(argument))]
+    pub icc_profile: Option<PathBuf>,
     #[knuffel(child)]
     pub mode: Option<Mode>,
     #[knuffel(child)]
@@ -110,6 +113,7 @@ impl Default for Output {
             transform: Transform::Normal,
             position: None,
             max_bpc: None,
+            icc_profile: None,
             mode: None,
             modeline: None,
             variable_refresh_rate: None,
@@ -689,6 +693,23 @@ mod tests {
             "DP-2 | DP-2",
         ]
         "#
+        );
+    }
+
+    #[test]
+    fn test_parse_icc_profile() {
+        let config = crate::Config::parse_mem(
+            r#"
+            output "eDP-1" {
+                icc-profile "~/.local/share/icc/test.icc"
+            }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(config.outputs.0.len(), 1);
+        assert_eq!(
+            config.outputs.0[0].icc_profile,
+            Some(PathBuf::from("~/.local/share/icc/test.icc"))
         );
     }
 }
