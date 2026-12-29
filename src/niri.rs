@@ -6647,7 +6647,13 @@ impl Niri {
                 continue;
             }
 
-            if is_virtual {
+            // Uncapped force-render follows the output refresh, including
+            // frame_callback_sequence deduplication. Capped rules use the
+            // upstream offscreen timer below, leaving visible windows alone.
+            let rules = mapped.rules();
+            if is_virtual
+                || (rules.force_render == Some(true) && rules.force_render_fps.unwrap_or(0) == 0)
+            {
                 ignore_primary_output.set(true);
             }
             mapped.send_frame(output, frame_callback_time, None, should_send);
@@ -6715,13 +6721,17 @@ impl Niri {
             // Don't check if the window is actually invisible for simplicity, also so that the
             // window doesn't drop to 1 FPS every time it's made visible and then invisible again,
             // due to waiting for the slowed-down throttle timer.
-            let fps = mapped.rules().offscreen_fps;
+            let rules = mapped.rules();
+            let fps = match (rules.force_render, rules.force_render_fps) {
+                (Some(true), Some(fps)) if fps > 0 => f64::from(fps.min(1000)),
+                _ => rules.offscreen_fps,
+            };
             if fps > 0. {
                 throttle_fps = f64::max(throttle_fps, fps);
 
                 let secs = 1. / f64::max(fps, 0.001);
                 // Subtract 1 ms to reduce the chance of timer aliasing.
-                let secs = secs - 0.001;
+                let secs = secs - (secs * 0.05).min(0.001);
                 mapped.send_frame(
                     &output,
                     frame_callback_time,

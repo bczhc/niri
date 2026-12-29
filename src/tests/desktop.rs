@@ -296,3 +296,47 @@ fn screenshot_reverse_move_resize_fullscreen_toggle_cancel() {
     key(&mut f, 15, KeyState::Released);
     assert!(!f.niri().screenshot_ui.is_open());
 }
+
+#[test]
+fn force_render_delivers_offscreen_frames_only_for_matching_rules() {
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+
+    use super::client::SyncData;
+    let config = Config::parse_mem(
+        r#"
+        window-rule {
+            match title="^uncapped$"
+            force-render true
+        }
+        window-rule {
+            match title="^capped$"
+            force-render true
+            force-render-fps 60
+        }
+    "#,
+    )
+    .unwrap();
+    let mut f = Fixture::with_config(config);
+    f.add_output(1, (1280, 720));
+    let output = f.niri_output(1);
+    let id = f.add_client();
+    let [normal, uncapped, capped] = ["normal", "uncapped", "capped"].map(|name| {
+        let surface = map_window(&mut f, id, name, (300, 300));
+        let done = Arc::new(SyncData::default());
+        surface.frame(&f.client(id).qh, done.clone());
+        surface.commit();
+        f.double_roundtrip(id);
+        done
+    });
+    // A headless output hasn't selected a primary scanout for any window.
+    f.niri().send_frame_callbacks(&output, true);
+    f.double_roundtrip(id);
+    assert!(uncapped.done.load(Ordering::Relaxed));
+    assert!(!normal.done.load(Ordering::Relaxed));
+    assert!(!capped.done.load(Ordering::Relaxed));
+    assert_eq!(f.niri().send_throttle_frame_callbacks(), 60.);
+    f.double_roundtrip(id);
+    assert!(capped.done.load(Ordering::Relaxed));
+    assert!(!normal.done.load(Ordering::Relaxed));
+}

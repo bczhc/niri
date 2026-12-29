@@ -146,6 +146,12 @@ pub struct ResolvedWindowRules {
 
     /// Rules for this window's popups.
     pub popups: ResolvedPopupsRules,
+
+    /// Whether to force a render on this window.
+    pub force_render: Option<bool>,
+
+    /// force render fps limit for this window.
+    pub force_render_fps: Option<u16>,
 }
 
 impl<'a> WindowRef<'a> {
@@ -353,6 +359,14 @@ impl ResolvedWindowRules {
                     .merge_with(&rule.background_effect);
 
                 resolved.popups.merge_with(&rule.popups);
+
+                if let Some(x) = rule.force_render {
+                    resolved.force_render = Some(x);
+                }
+
+                if let Some(x) = rule.force_render_fps {
+                    resolved.force_render_fps = Some(x);
+                }
             }
 
             resolved.open_on_output = open_on_output.into_iter().flatten().cloned().collect();
