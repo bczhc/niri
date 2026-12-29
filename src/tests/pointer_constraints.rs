@@ -93,7 +93,7 @@ impl Dispatch<ZwpConfinedPointerV1, ConstraintEvents> for State {
     }
 }
 
-fn map_window(f: &mut Fixture, id: ClientId, title: &str, size: (u16, u16)) -> WlSurface {
+pub(super) fn map_window(f: &mut Fixture, id: ClientId, title: &str, size: (u16, u16)) -> WlSurface {
     let window = f.client(id).create_window();
     let surface = window.surface.clone();
     window.set_title(title);
@@ -113,7 +113,7 @@ fn map_window(f: &mut Fixture, id: ClientId, title: &str, size: (u16, u16)) -> W
     surface
 }
 
-fn keyboard_focus(f: &mut Fixture, id: ClientId) -> Option<WlSurface> {
+pub(super) fn keyboard_focus(f: &mut Fixture, id: ClientId) -> Option<WlSurface> {
     let seat = f.client(id).state.seats.values().next().unwrap();
     seat.keyboard.as_ref().unwrap().surface.clone()
 }

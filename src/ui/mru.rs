@@ -1029,6 +1029,14 @@ impl WindowMruUi {
         self.set_scope(scope);
     }
 
+    #[cfg(test)]
+    pub(crate) fn thumbnail_at(&self, pos: Point<f64, Logical>) -> Option<MappedId> {
+        let UiState::Open(inner) = &self.state else {
+            return None;
+        };
+        inner.thumbnail_under(pos)
+    }
+
     pub fn pointer_motion(&mut self, pos_within_output: Point<f64, Logical>) -> Option<MappedId> {
         let UiState::Open(inner) = &mut self.state else {
             return None;
