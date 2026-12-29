@@ -10,6 +10,7 @@ mod binds;
 mod floating;
 mod fullscreen;
 mod layer_shell;
+mod pointer_constraints;
 mod pointer_warping;
 mod remove_output;
 mod transactions;
