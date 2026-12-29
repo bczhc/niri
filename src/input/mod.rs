@@ -62,7 +62,7 @@ use crate::layout::{ActivateWindow, LayoutElement as _};
 use crate::niri::{CastTarget, Niri, PointerVisibility, State};
 use crate::protocols::xx_hotkey::XxHotkeyManagerState;
 use crate::ui::mru::{WindowMru, WindowMruUi};
-use crate::ui::screenshot_ui::ScreenshotUi;
+use crate::ui::screenshot_ui::{DragStart, ScreenshotUi};
 use crate::utils::{center, get_monotonic_time, with_toplevel_role, CastSessionId, ResizeEdge};
 use crate::window::mapped::MappedId;
 use crate::window::Mapped;
@@ -1055,7 +1055,7 @@ impl State {
                     self.niri.do_screen_transition(renderer, delay_ms);
                 });
             }
-            Action::ScreenshotScreen(write_to_disk, show_pointer, send_notification, path) => {
+            Action::ScreenshotScreen(write_to_disk, show_pointer, send_notification, path, id) => {
                 let active = self.niri.layout.active_output().cloned();
                 if let Some(active) = active {
                     self.backend.with_primary_renderer(|renderer| {
@@ -1066,6 +1066,7 @@ impl State {
                             show_pointer,
                             send_notification,
                             path,
+                            id,
                         ) {
                             warn!("error taking screenshot: {err:?}");
                         }
@@ -1076,22 +1077,14 @@ impl State {
                 self.confirm_screenshot(write_to_disk);
             }
             Action::CancelScreenshot => {
-                if !self.niri.screenshot_ui.is_open() {
-                    return;
-                }
-
-                self.niri.screenshot_ui.close();
-                self.niri
-                    .cursor_manager
-                    .set_cursor_image(CursorImageStatus::default_named());
-                self.niri.queue_redraw_all();
+                self.niri.cancel_screenshot();
             }
             Action::ScreenshotTogglePointer => {
                 self.niri.screenshot_ui.toggle_pointer();
                 self.niri.queue_redraw_all();
             }
-            Action::Screenshot(show_cursor, send_notification, path) => {
-                self.open_screenshot_ui(show_cursor, send_notification, path);
+            Action::Screenshot(show_cursor, send_notification, path, id) => {
+                self.open_screenshot_ui(show_cursor, send_notification, path, id);
                 self.niri.cancel_mru();
             }
             Action::ScreenshotWindow(write_to_disk, show_pointer, send_notification, path) => {
@@ -3938,11 +3931,19 @@ impl State {
             if button_state == ButtonState::Pressed {
                 let pos = pointer.current_location();
 
-                // If we'll be moving the existing selection, use the selection output.
-                let output = if mod_down {
-                    self.niri.screenshot_ui.selection_output()
+                // If we'll be moving or resizing the existing selection, use the selection output.
+                let (output, drag) = if modifiers.contains(Modifiers::CTRL) {
+                    (
+                        self.niri.screenshot_ui.selection_output(),
+                        DragStart::Resize,
+                    )
+                } else if modifiers.contains(Modifiers::SHIFT) {
+                    (self.niri.screenshot_ui.selection_output(), DragStart::Move)
                 } else {
-                    self.niri.output_under(pos).map(|(out, _)| out)
+                    (
+                        self.niri.output_under(pos).map(|(out, _)| out),
+                        DragStart::New,
+                    )
                 };
 
                 if let Some(output) = output.cloned() {
@@ -3952,7 +3953,7 @@ impl State {
                     if self
                         .niri
                         .screenshot_ui
-                        .pointer_down(output, point, None, mod_down)
+                        .pointer_down(output, point, None, drag)
                     {
                         self.niri.queue_redraw_all();
                     }
@@ -3963,6 +3964,18 @@ impl State {
                 } else {
                     self.niri.queue_redraw_all();
                 }
+            }
+        }
+
+        if button == Some(MouseButton::Middle)
+            && self.niri.screenshot_ui.is_open()
+            && button_state == ButtonState::Pressed
+        {
+            let pos = pointer.current_location();
+            if let Some((output, _)) = self.niri.output_under(pos) {
+                let output = output.clone();
+                self.niri.screenshot_ui.select_full_screen(output);
+                self.niri.queue_redraw_all();
             }
         }
 
@@ -4541,10 +4554,10 @@ impl State {
 
                     if self.niri.screenshot_ui.is_open() {
                         // If we'll be moving the existing selection, use the selection output.
-                        let output = if mod_down {
-                            self.niri.screenshot_ui.selection_output()
+                        let (output, drag) = if mod_down {
+                            (self.niri.screenshot_ui.selection_output(), DragStart::Move)
                         } else {
-                            under.output.as_ref()
+                            (under.output.as_ref(), DragStart::New)
                         };
 
                         if let Some(output) = output.cloned() {
@@ -4553,7 +4566,7 @@ impl State {
                             if self
                                 .niri
                                 .screenshot_ui
-                                .pointer_down(output, point, None, mod_down)
+                                .pointer_down(output, point, None, drag)
                             {
                                 self.niri.queue_redraw_all();
                             }
@@ -5260,7 +5273,13 @@ impl State {
         pos: Point<f64, Logical>,
     ) -> Point<i32, Physical> {
         let geom = self.niri.global_space.output_geometry(output).unwrap();
-        let mut point = (pos - geom.loc.to_f64())
+        let display = crate::utils::zoom::zoom_display_cursor_logical(
+            pos - geom.loc.to_f64(),
+            geom.size.to_f64(),
+            self.niri.layout.zoom_level_for_output(output),
+            self.niri.layout.zoom_focal_for_output(output),
+        );
+        let mut point = display
             .to_physical(output.current_scale().fractional_scale())
             .to_i32_round::<i32>();
 
@@ -5295,10 +5314,10 @@ impl State {
 
         if self.niri.screenshot_ui.is_open() {
             // If we'll be moving the existing selection, use the selection output.
-            let output = if mod_down {
-                self.niri.screenshot_ui.selection_output()
+            let (output, drag) = if mod_down {
+                (self.niri.screenshot_ui.selection_output(), DragStart::Move)
             } else {
-                under.output.as_ref()
+                (under.output.as_ref(), DragStart::New)
             };
 
             if let Some(output) = output.cloned() {
@@ -5307,7 +5326,7 @@ impl State {
                 if self
                     .niri
                     .screenshot_ui
-                    .pointer_down(output, point, Some(slot), mod_down)
+                    .pointer_down(output, point, Some(slot), drag)
                 {
                     self.niri.queue_redraw_all();
                 }

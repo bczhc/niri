@@ -1,6 +1,7 @@
 use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::fs::OpenOptions;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -8,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use std::{env, mem, thread};
+use std::{env, io, mem, thread};
 
 use _server_decoration::server::org_kde_kwin_server_decoration_manager::Mode as KdeDecorationsMode;
 use anyhow::{bail, ensure, Context};
@@ -21,6 +22,7 @@ use niri_config::{
     Bind, Config, FloatOrInt, Key, Modifiers, OutputName, TrackLayout, WarpMouseToFocusMode,
     WorkspaceReference, Xkb,
 };
+use niri_ipc::ScreenshotUiEvent;
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::input::{InputTime, Keycode};
 use smithay::backend::renderer::damage::OutputDamageTracker;
@@ -2462,9 +2464,18 @@ impl State {
         show_pointer: bool,
         send_notification: bool,
         path: Option<String>,
+        id: String,
     ) {
+        let ignored = || {
+            if !id.is_empty() {
+                let id = id.clone();
+                thread::spawn(move || {
+                    Niri::screenshot_write_result(&id, Niri::SCREENSHOT_RESULT_IGNORED)
+                });
+            }
+        };
         if self.niri.is_locked() || self.niri.screenshot_ui.is_open() {
-            return;
+            return ignored();
         }
 
         let default_output = self
@@ -2472,7 +2483,7 @@ impl State {
             .output_under_cursor()
             .or_else(|| self.niri.layout.active_output().cloned());
         let Some(default_output) = default_output else {
-            return;
+            return ignored();
         };
 
         self.niri.update_render_elements(None);
@@ -2481,13 +2492,13 @@ impl State {
             .backend
             .with_primary_renderer(|renderer| self.niri.capture_screenshots(renderer).collect())
         else {
-            return;
+            return ignored();
         };
 
         // Now that we captured the screenshots, clear grabs.
         self.cancel_pointing_grabs();
 
-        self.backend.with_primary_renderer(|renderer| {
+        let opened = self.backend.with_primary_renderer(|renderer| {
             self.niri.screenshot_ui.open(
                 renderer,
                 screenshots,
@@ -2495,9 +2506,13 @@ impl State {
                 show_pointer,
                 send_notification,
                 path,
+                id.clone(),
             )
         });
-
+        if opened != Some(true) {
+            return ignored();
+        }
+        self.ipc_screenshot_ui_event(ScreenshotUiEvent::Open);
         self.niri
             .cursor_manager
             .set_cursor_image(CursorImageStatus::Named(CursorIcon::Crosshair));
@@ -2541,12 +2556,26 @@ impl State {
         let ScreenshotUi::Open {
             send_notification,
             path,
+            selection,
+            id,
             ..
         } = &mut self.niri.screenshot_ui
         else {
             return;
         };
         let send_notification = *send_notification;
+        let ss_msg_id = id.clone();
+
+        let rect = crate::ui::screenshot_ui::rect_from_corner_points(selection.1, selection.2);
+        let selection_start = (rect.loc.x, rect.loc.y);
+        let selection_dimension = (rect.size.w, rect.size.h);
+        self.niri.event_loop.insert_idle(move |state| {
+            state.ipc_screenshot_ui_event(ScreenshotUiEvent::Confirm {
+                position: selection_start,
+                size: selection_dimension,
+            });
+        });
+
         let path = path.take();
 
         let (zoom_active, zoom_level, zoom_focal) = self
@@ -2578,6 +2607,7 @@ impl State {
                         write_to_disk,
                         send_notification,
                         path,
+                        Some(ss_msg_id),
                     ) {
                         warn!("error saving screenshot: {err:?}");
                     }
@@ -3701,11 +3731,7 @@ impl Niri {
             }
         }
 
-        if self.screenshot_ui.close() {
-            self.cursor_manager
-                .set_cursor_image(CursorImageStatus::default_named());
-            self.queue_redraw_all();
-        }
+        self.cancel_screenshot();
 
         if self.window_mru_ui.output() == Some(output) {
             self.cancel_mru();
@@ -3757,10 +3783,7 @@ impl Niri {
             // I haven't quite figured out how to draw the screenshot textures in
             // physical coordinates.
             if old_size != size || old_scale != scale || old_transform != transform {
-                self.screenshot_ui.close();
-                self.cursor_manager
-                    .set_cursor_image(CursorImageStatus::default_named());
-                self.queue_redraw_all();
+                self.cancel_screenshot();
                 return;
             }
         }
@@ -7638,6 +7661,7 @@ impl Niri {
         include_pointer: bool,
         send_notification: bool,
         path: Option<String>,
+        id: String,
     ) -> anyhow::Result<()> {
         let _span = tracy_client::span!("Niri::screenshot");
 
@@ -7665,8 +7689,15 @@ impl Niri {
             elements,
         )?;
 
-        self.save_screenshot(size, pixels, write_to_disk, send_notification, path)
-            .context("error saving screenshot")
+        self.save_screenshot(
+            size,
+            pixels,
+            write_to_disk,
+            send_notification,
+            path,
+            Some(id),
+        )
+        .context("error saving screenshot")
     }
 
     pub fn screenshot_window(
@@ -7751,8 +7782,15 @@ impl Niri {
             elements,
         )?;
 
-        self.save_screenshot(geo.size, pixels, write_to_disk, send_notification, path)
-            .context("error saving screenshot")
+        self.save_screenshot(
+            geo.size,
+            pixels,
+            write_to_disk,
+            send_notification,
+            path,
+            None,
+        )
+        .context("error saving screenshot")
     }
 
     pub fn save_screenshot(
@@ -7762,6 +7800,7 @@ impl Niri {
         write_to_disk: bool,
         send_notification: bool,
         path_arg: Option<String>,
+        id: Option<String>,
     ) -> anyhow::Result<()> {
         let path = write_to_disk
             .then(|| {
@@ -7860,10 +7899,36 @@ impl Niri {
                 .as_ref()
                 .and_then(|p| p.to_str())
                 .map(|s| s.to_owned());
+
+            if let Some(id) = id {
+                thread::spawn(move || {
+                    if image_path.is_some() {
+                        Self::screenshot_write_result(&id, Self::SCREENSHOT_RESULT_DONE);
+                    } else {
+                        Self::screenshot_write_result(&id, Self::SCREENSHOT_RESULT_COPIED);
+                    }
+                });
+            }
+
             let _ = event_tx.send(path_string);
         });
 
         Ok(())
+    }
+
+    pub fn cancel_screenshot(&mut self) {
+        if !self.screenshot_ui.is_open() {
+            return;
+        }
+
+        self.event_loop.insert_idle(|state| {
+            state.ipc_screenshot_ui_event(ScreenshotUiEvent::Cancel);
+        });
+
+        self.screenshot_ui.user_cancel_close();
+        self.cursor_manager
+            .set_cursor_image(CursorImageStatus::default_named());
+        self.queue_redraw_all();
     }
 
     #[cfg(feature = "dbus")]
@@ -8123,7 +8188,7 @@ impl Niri {
             } => {
                 self.event_loop.remove(deadline_token);
 
-                self.screenshot_ui.close();
+                self.cancel_screenshot();
                 self.cursor_manager
                     .set_cursor_image(CursorImageStatus::default_named());
                 self.cancel_mru();
@@ -8918,5 +8983,53 @@ niri_render_elements! {
         // excluded from this enum to avoid confusion and potential misuse.
         // ScreenshotUi are handled separately in screenshot_ui module due to their unique
         // constraints and requirements, so they are also intentionally excluded here.
+    }
+}
+
+impl Niri {
+    pub const SCREENSHOT_RESULT_DONE: &str = "done";
+    pub const SCREENSHOT_RESULT_CANCELED: &str = "canceled";
+    pub const SCREENSHOT_RESULT_IGNORED: &str = "ignored";
+    pub const SCREENSHOT_RESULT_COPIED: &str = "copied";
+
+    pub fn screenshot_write_result(id: &str, result: &str) {
+        use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+
+        use io::Write;
+        if id.is_empty()
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return;
+        }
+        let try_write = || -> io::Result<()> {
+            let pipe = PathBuf::from(format!("/tmp/{id}-result"));
+            if !std::fs::symlink_metadata(&pipe)?.file_type().is_fifo() {
+                return Ok(());
+            }
+            // The wrapper opens its reader only after the IPC command returns.
+            for _ in 0..250 {
+                match OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                    .open(&pipe)
+                {
+                    Ok(mut fifo) => {
+                        if fifo.metadata()?.file_type().is_fifo() {
+                            fifo.write_all(format!("{result}\n").as_bytes())?;
+                        }
+                        return Ok(());
+                    }
+                    Err(e) if e.raw_os_error() == Some(libc::ENXIO) => {
+                        thread::sleep(Duration::from_millis(20))
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(io::ErrorKind::TimedOut.into())
+        };
+        let r = try_write();
+        debug!("screenshot_write_result result: {:?}", r);
     }
 }

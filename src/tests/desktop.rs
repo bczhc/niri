@@ -236,3 +236,63 @@ fn maximized_column_keeps_full_width_after_unmaximize() {
     let size = w.configures_received.last().unwrap().1.size;
     assert!(size.0 > 1800 && size.0 < 1920, "{size:?}");
 }
+
+fn screenshot_rect(f: &mut Fixture) -> (i32, i32, i32, i32) {
+    use crate::ui::screenshot_ui::{rect_from_corner_points, ScreenshotUi};
+    let ScreenshotUi::Open {
+        selection: (_, a, b),
+        ..
+    } = &f.niri().screenshot_ui
+    else {
+        panic!("closed")
+    };
+    let rect = rect_from_corner_points(*a, *b);
+    (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h)
+}
+
+#[test]
+fn screenshot_reverse_move_resize_fullscreen_toggle_cancel() {
+    use crate::ui::screenshot_ui::ScreenshotUi;
+    let mut f = Fixture::new();
+    f.niri_state().backend.headless().add_renderer().unwrap();
+    f.add_output(1, (1280, 720));
+    let id = f.add_client();
+    let vp = f.client(id).state.virtual_pointer();
+    f.niri_state()
+        .open_screenshot_ui(false, false, None, String::new());
+    let drag = |f: &mut Fixture, from: (f64, f64), delta: (f64, f64)| {
+        f.niri_state().move_cursor(Point::from(from));
+        vp.button(1, 0x110, ButtonState::Pressed);
+        vp.motion(2, delta.0, delta.1);
+        vp.button(3, 0x110, ButtonState::Released);
+        vp.frame();
+        f.double_roundtrip(id);
+    };
+    drag(&mut f, (400., 300.), (-200., -100.));
+    assert_eq!(screenshot_rect(&mut f), (200, 200, 201, 101));
+    key(&mut f, 42, KeyState::Pressed);
+    drag(&mut f, (250., 250.), (10., 20.));
+    key(&mut f, 42, KeyState::Released);
+    assert_eq!(screenshot_rect(&mut f), (210, 220, 201, 101));
+    key(&mut f, 29, KeyState::Pressed);
+    drag(&mut f, (410., 320.), (20., 30.));
+    key(&mut f, 29, KeyState::Released);
+    assert_eq!(screenshot_rect(&mut f), (210, 220, 221, 131));
+    vp.button(4, 0x112, ButtonState::Pressed);
+    vp.button(5, 0x112, ButtonState::Released);
+    vp.frame();
+    f.double_roundtrip(id);
+    assert_eq!(screenshot_rect(&mut f), (0, 0, 1280, 720));
+    key(&mut f, 20, KeyState::Pressed);
+    key(&mut f, 20, KeyState::Released);
+    assert!(matches!(
+        f.niri().screenshot_ui,
+        ScreenshotUi::Open {
+            show_pointer: true,
+            ..
+        }
+    ));
+    key(&mut f, 15, KeyState::Pressed);
+    key(&mut f, 15, KeyState::Released);
+    assert!(!f.niri().screenshot_ui.is_open());
+}

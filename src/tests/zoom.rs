@@ -55,6 +55,13 @@ fn locked_zoom_rejects_level_changes_and_allows_the_whole_viewport() {
     vp.motion(0, 1800., 1000.);
     vp.frame();
     f.double_roundtrip(id);
+    assert_eq!(
+        f.niri().seat.get_pointer().unwrap().current_location(),
+        Point::from((910., 510.))
+    );
+    vp.motion(1, 500., 500.);
+    vp.frame();
+    f.double_roundtrip(id);
     let pos = f.niri().seat.get_pointer().unwrap().current_location();
     assert!(
         (959.0..960.0).contains(&pos.x) && (539.0..540.0).contains(&pos.y),

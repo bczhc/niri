@@ -93,7 +93,12 @@ impl Dispatch<ZwpConfinedPointerV1, ConstraintEvents> for State {
     }
 }
 
-pub(super) fn map_window(f: &mut Fixture, id: ClientId, title: &str, size: (u16, u16)) -> WlSurface {
+pub(super) fn map_window(
+    f: &mut Fixture,
+    id: ClientId,
+    title: &str,
+    size: (u16, u16),
+) -> WlSurface {
     let window = f.client(id).create_window();
     let surface = window.surface.clone();
     window.set_title(title);
@@ -1023,4 +1028,108 @@ fn ipc_pointer_cli() {
         msg(&mut f, &["has-pointer-constraints"]),
         "Pointer does not have constraints."
     );
+    // Exercise the positional UUID and result protocol used by screenshot-blocked.
+    f.niri_state().backend.headless().add_renderer().unwrap();
+    msg(&mut f, &["action", "set-zoom-level", "2.0"]);
+    f.niri_complete_animations();
+    msg(&mut f, &["action", "toggle-zoom-lock"]);
+    assert_eq!(
+        query(&mut f, "zoom-state")["headless-1"],
+        json!({"level":2.0, "is_locked":true})
+    );
+    let pipe_id = format!("niri-test-{:016x}", fastrand::u64(..));
+    let pipe = format!("/tmp/{pipe_id}-result");
+    assert!(Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap()
+        .success());
+    struct Cleanup(String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(pipe.clone());
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut reader = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&pipe)
+        .unwrap();
+    let mut result = |f: &mut Fixture| {
+        let start = Instant::now();
+        let mut buf = [0; 32];
+        loop {
+            if let Ok(n) = reader.read(&mut buf) {
+                break String::from_utf8(buf[..n].to_vec()).unwrap();
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "missing screenshot status"
+            );
+            f.state.server.dispatch();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap();
+    let png = format!("{dir}/{pipe_id}.png");
+    let _image = Cleanup(png.clone());
+    let area = [
+        "action",
+        "screenshot",
+        &pipe_id,
+        "-p",
+        "true",
+        "-n",
+        "false",
+        "--path",
+        &png,
+    ];
+    msg(&mut f, &area);
+    assert_eq!(query(&mut f, "screenshot-state"), json!({"is_open":true}));
+    msg(&mut f, &area);
+    assert_eq!(result(&mut f), "ignored\n");
+    f.niri().cancel_screenshot();
+    assert_eq!(result(&mut f), "canceled\n");
+    assert_eq!(query(&mut f, "screenshot-state"), json!({"is_open":false}));
+    msg(&mut f, &area);
+    f.niri_state().confirm_screenshot(false);
+    assert_eq!(result(&mut f), "copied\n");
+    assert!(!std::path::Path::new(&png).exists());
+    msg(&mut f, &area);
+    f.niri_state().confirm_screenshot(true);
+    assert_eq!(result(&mut f), "done\n");
+    let dimensions = || {
+        let image = std::fs::read(&png).unwrap();
+        assert_eq!(&image[..8], b"\x89PNG\r\n\x1a\n");
+        (
+            u32::from_be_bytes(image[16..20].try_into().unwrap()),
+            u32::from_be_bytes(image[20..24].try_into().unwrap()),
+        )
+    };
+    assert_eq!(dimensions(), (960, 540));
+    msg(
+        &mut f,
+        &[
+            "action",
+            "screenshot-screen",
+            &pipe_id,
+            "-d",
+            "true",
+            "-p",
+            "true",
+            "-n",
+            "false",
+            "--path",
+            &png,
+        ],
+    );
+    assert_eq!(result(&mut f), "done\n");
+    assert_eq!(dimensions(), (1920, 1080));
+    msg(&mut f, &["action", "screenshot", "-n", "false"]);
+    assert!(f.niri().screenshot_ui.is_open());
+    f.niri().cancel_screenshot();
 }
