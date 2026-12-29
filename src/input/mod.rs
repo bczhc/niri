@@ -2783,6 +2783,20 @@ impl State {
                     self.niri.queue_redraw_all();
                 }
             }
+            Action::ToggleViewLock => {
+                self.niri.layout.toggle_view_lock();
+                self.niri.queue_redraw_all();
+            }
+            Action::LockViewLock => {
+                if self.niri.layout.lock_view_lock() {
+                    self.niri.queue_redraw_all();
+                }
+            }
+            Action::UnlockViewLock => {
+                if self.niri.layout.unlock_view_lock() {
+                    self.niri.queue_redraw_all();
+                }
+            }
             Action::ToggleWindowUrgent(id) => {
                 let window = self
                     .niri
@@ -3558,8 +3572,8 @@ impl State {
                     };
                     self.niri
                         .layout
-                        .view_offset_gesture_begin(&output, Some(ws_idx), false);
-                    let grab = SpatialMovementGrab::new(start_data, output, ws_id, true);
+                        .view_offset_gesture_begin(&output, Some(ws_idx), false, false);
+                    let grab = SpatialMovementGrab::new(start_data, output, ws_id, true, false);
                     pointer.set_grab(self, grab, serial, Focus::Clear);
                     self.niri
                         .cursor_manager
@@ -3599,7 +3613,13 @@ impl State {
                         button: button_code,
                         location,
                     };
-                    let grab = SpatialMovementGrab::new(start_data, output, ws_id, false);
+                    let grab = SpatialMovementGrab::new(
+                        start_data,
+                        output,
+                        ws_id,
+                        false,
+                        !is_overview_open,
+                    );
                     pointer.set_grab(self, grab, serial, Focus::Clear);
                     self.niri
                         .cursor_manager
@@ -4043,7 +4063,7 @@ impl State {
                             if let Some(output) = self.niri.output_under_cursor() {
                                 self.niri
                                     .layout
-                                    .workspace_switch_gesture_begin(&output, true);
+                                    .workspace_switch_gesture_begin(&output, true, true);
                                 redraw = true;
                             }
                         }
@@ -4065,6 +4085,7 @@ impl State {
                                 self.niri.layout.view_offset_gesture_begin(
                                     &output,
                                     Some(ws_idx),
+                                    true,
                                     true,
                                 );
                                 redraw = true;
@@ -4724,14 +4745,17 @@ impl State {
 
                         if let Some((output, ws)) = output_ws {
                             let ws_idx = self.niri.layout.find_workspace_by_id(ws.id()).unwrap().0;
-                            self.niri
-                                .layout
-                                .view_offset_gesture_begin(&output, Some(ws_idx), true);
+                            self.niri.layout.view_offset_gesture_begin(
+                                &output,
+                                Some(ws_idx),
+                                true,
+                                true,
+                            );
                         }
                     } else {
                         self.niri
                             .layout
-                            .workspace_switch_gesture_begin(&output, true);
+                            .workspace_switch_gesture_begin(&output, true, true);
                     }
                 }
             }

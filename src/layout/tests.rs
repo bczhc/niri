@@ -1619,7 +1619,7 @@ impl Op {
                     return;
                 };
 
-                layout.view_offset_gesture_begin(&output, workspace_idx, normalize);
+                layout.view_offset_gesture_begin(&output, workspace_idx, normalize, true);
             }
             Op::ViewOffsetGestureUpdate {
                 delta,
@@ -1640,7 +1640,7 @@ impl Op {
                     return;
                 };
 
-                layout.workspace_switch_gesture_begin(&output, is_touchpad);
+                layout.workspace_switch_gesture_begin(&output, is_touchpad, true);
             }
             Op::WorkspaceSwitchGestureUpdate {
                 delta,

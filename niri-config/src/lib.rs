@@ -1813,6 +1813,12 @@ mod tests {
                         b: 0.0,
                         a: 1.0,
                     },
+                    view_lock_color: Color {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 0.49803922,
+                        a: 1.0,
+                    },
                     active_gradient: Some(
                         Gradient {
                             from: Color {
@@ -1837,6 +1843,7 @@ mod tests {
                     ),
                     inactive_gradient: None,
                     urgent_gradient: None,
+                    view_lock_gradient: None,
                 },
                 border: Border {
                     off: false,
@@ -1859,9 +1866,16 @@ mod tests {
                         b: 0.0,
                         a: 1.0,
                     },
+                    view_lock_color: Color {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 0.49803922,
+                        a: 1.0,
+                    },
                     active_gradient: None,
                     inactive_gradient: None,
                     urgent_gradient: None,
+                    view_lock_gradient: None,
                 },
                 shadow: Shadow {
                     on: false,
@@ -2309,6 +2323,7 @@ mod tests {
                     open_maximized: Some(
                         true,
                     ),
+                    open_maximized_if_alone: None,
                     open_maximized_to_edges: None,
                     open_fullscreen: Some(
                         false,

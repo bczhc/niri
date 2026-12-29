@@ -110,7 +110,12 @@ impl TouchOverviewGrab {
                 if let Some(ws_id) = self.workspace_id.filter(|_| c.x.abs() > c.y.abs()) {
                     if let Some((ws_idx, ws)) = layout.find_workspace_by_id(ws_id) {
                         if ws.current_output() == Some(&self.output) {
-                            layout.view_offset_gesture_begin(&self.output, Some(ws_idx), false);
+                            layout.view_offset_gesture_begin(
+                                &self.output,
+                                Some(ws_idx),
+                                false,
+                                self.start_data.is_touch(),
+                            );
                             self.gesture = GestureState::ViewOffset;
 
                             if !self.start_data.is_touch() {
@@ -123,7 +128,11 @@ impl TouchOverviewGrab {
                 }
 
                 if matches!(self.gesture, GestureState::Recognizing) {
-                    layout.workspace_switch_gesture_begin(&self.output, false);
+                    layout.workspace_switch_gesture_begin(
+                        &self.output,
+                        false,
+                        self.start_data.is_touch(),
+                    );
                     self.gesture = GestureState::WorkspaceSwitch;
 
                     if !self.start_data.is_touch() {

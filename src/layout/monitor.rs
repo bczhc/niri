@@ -115,6 +115,8 @@ pub struct WorkspaceSwitchGesture {
     tracker: SwipeTracker,
     /// Whether the gesture is controlled by the touchpad.
     is_touchpad: bool,
+    /// Whether to take gesture velocity into account when ending the gesture.
+    use_velocity: bool,
     /// Whether the gesture is clamped to +-1 workspace around the center.
     is_clamped: bool,
 
@@ -1870,7 +1872,7 @@ impl<W: LayoutElement> Monitor<W> {
         }
     }
 
-    pub fn workspace_switch_gesture_begin(&mut self, is_touchpad: bool) {
+    pub fn workspace_switch_gesture_begin(&mut self, is_touchpad: bool, use_velocity: bool) {
         let center_idx = self.active_workspace_idx;
         let current_idx = self.workspace_render_idx();
 
@@ -1881,6 +1883,7 @@ impl<W: LayoutElement> Monitor<W> {
             animation: None,
             tracker: SwipeTracker::new(),
             is_touchpad,
+            use_velocity,
             is_clamped: !self.overview_open,
             dnd_last_event_time: None,
             dnd_nonzero_start_time: None,
@@ -1913,6 +1916,7 @@ impl<W: LayoutElement> Monitor<W> {
             animation: None,
             tracker: SwipeTracker::new(),
             is_touchpad: false,
+            use_velocity: true,
             is_clamped: false,
             dnd_last_event_time: Some(self.clock.now_unadjusted()),
             dnd_nonzero_start_time: None,
@@ -2086,9 +2090,17 @@ impl<W: LayoutElement> Monitor<W> {
         let mut rubber_band = WORKSPACE_GESTURE_RUBBER_BAND;
         rubber_band.limit /= zoom;
 
-        let mut velocity = gesture.tracker.velocity() / total_height;
+        let mut velocity = if gesture.use_velocity {
+            gesture.tracker.velocity() / total_height
+        } else {
+            0.
+        };
         let current_pos = gesture.tracker.pos() / total_height;
-        let pos = gesture.tracker.projected_end_pos() / total_height;
+        let pos = if gesture.use_velocity {
+            gesture.tracker.projected_end_pos() / total_height
+        } else {
+            current_pos
+        };
 
         let (min, max) = gesture.min_max(self.workspaces.len());
         let new_idx = gesture.start_idx + pos;

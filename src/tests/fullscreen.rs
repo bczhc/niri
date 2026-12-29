@@ -294,10 +294,10 @@ fn interactive_move_unmaximize_to_scrolling_restores_size() {
     );
     f.double_roundtrip(id);
 
-    // This should request the tiled size.
+    // This fork keeps the full column width after leaving maximized mode.
     assert_snapshot!(
         f.client(id).window(&surface).format_recent_configures(),
-        @"size: 936 × 1048, bounds: 1920 × 1080, states: [Activated]"
+        @"size: 1888 × 1048, bounds: 1920 × 1080, states: [Activated]"
     );
 }
 

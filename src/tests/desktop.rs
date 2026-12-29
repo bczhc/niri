@@ -131,3 +131,108 @@ fn click_through_region_hole() {
 fn solid_background_blocks_region_hole() {
     region_hole(true);
 }
+
+#[test]
+fn view_lock_pins_view_until_unlocked() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1280, 720));
+    let id = f.add_client();
+    for title in ["first", "second", "third"] {
+        map_window(&mut f, id, title, (800, 600));
+    }
+    let pos = |f: &mut Fixture| {
+        f.niri()
+            .layout
+            .active_workspace()
+            .unwrap()
+            .scrolling()
+            .target_view_pos()
+    };
+    let start = pos(&mut f);
+    assert!(f.niri().layout.lock_view_lock());
+    assert!(!f.niri().layout.lock_view_lock());
+    f.niri().layout.focus_column_first();
+    f.double_roundtrip(id);
+    f.niri_complete_animations();
+    assert_eq!(pos(&mut f), start);
+    assert_eq!(
+        f.niri()
+            .layout
+            .active_workspace()
+            .unwrap()
+            .scrolling()
+            .active_column_idx(),
+        0
+    );
+    assert!(f.niri().layout.unlock_view_lock());
+    assert!(!f.niri().layout.unlock_view_lock());
+    f.niri().layout.focus_right();
+    f.niri().layout.focus_column_first();
+    f.niri_complete_animations();
+    assert!(pos(&mut f) < start);
+}
+
+#[test]
+fn overview_velocity_only_when_requested() {
+    use std::time::Duration;
+    for (touchpad, project) in [(false, false), (false, true), (true, true)] {
+        let mut f = Fixture::new();
+        f.add_output(1, (1280, 720));
+        let id = f.add_client();
+        map_window(&mut f, id, "first", (640, 600));
+        f.niri().layout.open_overview();
+        f.niri_complete_animations();
+        let output = f.niri_output(1);
+        let layout = &mut f.niri().layout;
+        layout.workspace_switch_gesture_begin(&output, touchpad, project);
+        let now = f.niri().clock.now_unadjusted();
+        let layout = &mut f.niri().layout;
+        for t in [5, 0] {
+            layout
+                .workspace_switch_gesture_update(25., now - Duration::from_millis(t), touchpad)
+                .unwrap();
+        }
+        layout.workspace_switch_gesture_end(Some(touchpad)).unwrap();
+        assert_eq!(
+            layout.active_monitor_ref().unwrap().active_workspace_idx(),
+            usize::from(project)
+        );
+    }
+}
+
+#[test]
+fn open_maximized_only_if_alone() {
+    let mut f = Fixture::with_config(
+        Config::parse_mem("window-rule { open-maximized-if-alone true; }").unwrap(),
+    );
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let first = map_window(&mut f, id, "first", (1888, 1048));
+    let second = map_window(&mut f, id, "second", (936, 1048));
+    let w1 = f.client(id).window(&first).configures_received[0].1.size.0;
+    let w2 = f.client(id).window(&second).configures_received[0].1.size.0;
+    assert!(w1 > 1800 && w2 < 1200, "{w1} vs {w2}");
+}
+
+#[test]
+fn maximized_column_keeps_full_width_after_unmaximize() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let win = map_window(&mut f, id, "first", (936, 1048));
+    let w = f.client(id).window(&win);
+    w.set_maximized();
+    w.commit();
+    f.double_roundtrip(id);
+    let w = f.client(id).window(&win);
+    w.set_size(1920, 1080);
+    w.ack_last_and_commit();
+    f.double_roundtrip(id);
+    let w = f.client(id).window(&win);
+    w.unset_maximized();
+    w.commit();
+    f.double_roundtrip(id);
+    let w = f.client(id).window(&win);
+    let size = w.configures_received.last().unwrap().1.size;
+    assert!(size.0 > 1800 && size.0 < 1920, "{size:?}");
+}

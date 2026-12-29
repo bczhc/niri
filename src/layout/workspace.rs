@@ -659,10 +659,8 @@ impl<W: LayoutElement> Workspace<W> {
                 }
             }
             WorkspaceAddWindowTarget::NextTo(next_to) => {
-                let activate = activate.map_smart(|| {
-                    self.active_window()
-                        .is_some_and(|win| win.id() == next_to)
-                });
+                let activate = activate
+                    .map_smart(|| self.active_window().is_some_and(|win| win.id() == next_to));
 
                 let floating_has_window = self.floating.has_window(next_to);
 
@@ -1745,7 +1743,7 @@ impl<W: LayoutElement> Workspace<W> {
             if tile.window().id() == window {
                 let view_pos = Point::from((-tile_pos.x, -tile_pos.y));
                 let view_rect = Rectangle::new(view_pos, view_size);
-                tile.update_render_elements(false, view_rect);
+                tile.update_render_elements(false, false, view_rect);
                 let xray_pos = xray_pos.offset(tile_pos);
                 tile.store_unmap_snapshot_if_empty(
                     renderer,
@@ -1937,8 +1935,9 @@ impl<W: LayoutElement> Workspace<W> {
         self.scrolling.insert_hint_area(position)
     }
 
-    pub fn view_offset_gesture_begin(&mut self, is_touchpad: bool) {
-        self.scrolling.view_offset_gesture_begin(is_touchpad);
+    pub fn view_offset_gesture_begin(&mut self, is_touchpad: bool, use_velocity: bool) {
+        self.scrolling
+            .view_offset_gesture_begin(is_touchpad, use_velocity);
     }
 
     pub fn view_offset_gesture_update(
@@ -2046,6 +2045,19 @@ impl<W: LayoutElement> Workspace<W> {
         self.layout_config.as_ref()
     }
 
+    pub fn toggle_view_lock(&mut self) {
+        self.scrolling.toggle_view_lock();
+    }
+
+    pub fn lock_view_lock(&mut self) -> bool {
+        self.scrolling.lock_view_lock()
+    }
+
+    pub fn unlock_view_lock(&mut self) -> bool {
+        self.scrolling.unlock_view_lock()
+    }
+
+    #[cfg(test)]
     pub fn scrolling(&self) -> &ScrollingSpace<W> {
         &self.scrolling
     }
