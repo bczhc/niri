@@ -442,6 +442,8 @@ pub struct Niri {
     pub notified_activity_this_iteration: bool,
     pub pointer_inside_hot_corner: bool,
     pub pointer_constraint_position_hint: Option<Point<f64, Logical>>,
+    /// Recheck constraints after refreshing pointer focus, even if the mouse hasn't moved.
+    recheck_constraint_on_focus_change: bool,
     pub tablet_cursor_location: Option<Point<f64, Logical>>,
     pub gesture_swipe_3f_cumulative: Option<(f64, f64)>,
     pub overview_scroll_swipe_gesture: ScrollSwipeGesture,
@@ -1281,7 +1283,13 @@ impl State {
             }
         }
 
+        // Wait until the layout and pointer contents are current. If the contents
+        // changed, update_pointer_contents() already tried to activate the constraint.
+        let recheck = std::mem::take(&mut self.niri.recheck_constraint_on_focus_change);
         if !self.update_pointer_contents() {
+            if recheck {
+                self.niri.maybe_activate_pointer_constraint();
+            }
             return;
         }
 
@@ -1496,6 +1504,22 @@ impl State {
                 self.niri.keyboard_focus,
                 focus
             );
+
+            // A keyboard shortcut can switch windows while the pointer stays over
+            // the game. Smithay only deactivates automatically on pointer leave.
+            if self.niri.keyboard_focus.surface() != focus.surface() {
+                if let Some(old) = self.niri.keyboard_focus.surface() {
+                    let pointer = self.niri.seat.get_pointer().unwrap();
+                    with_pointer_constraint(old, &pointer, |constraint| {
+                        if let Some(c) = constraint.filter(|c| c.is_active()) {
+                            c.deactivate();
+                        }
+                    });
+                    // As with forced pointer leave, don't warp on a later destroy.
+                    self.niri.pointer_constraint_position_hint = None;
+                }
+                self.niri.recheck_constraint_on_focus_change = true;
+            }
 
             // Tell the windows their new focus state for window rule purposes.
             if let KeyboardFocus::Layout {
@@ -3137,6 +3161,7 @@ impl Niri {
             notified_activity_this_iteration: false,
             pointer_inside_hot_corner: false,
             pointer_constraint_position_hint: None,
+            recheck_constraint_on_focus_change: false,
             tablet_cursor_location: None,
             gesture_swipe_3f_cumulative: None,
             overview_scroll_swipe_gesture: ScrollSwipeGesture::new(),
@@ -7653,7 +7678,7 @@ impl Niri {
             return;
         }
 
-        if self.keyboard_focus.surface() != pointer.current_focus().as_ref() {
+        if self.keyboard_focus.surface() != Some(surface) {
             return;
         }
 

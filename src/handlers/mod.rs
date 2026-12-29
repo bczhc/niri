@@ -206,10 +206,12 @@ impl PointerConstraintsHandler for State {
         pointer: &PointerHandle<Self>,
         reason: ConstraintRemove,
     ) {
-        // Since a pointer constraint is broken when a surface loses pointer focus, and one surface
-        // can only have a single pointer constraint at once, assume there can be only one
-        // constraint active at once, and therefore the global position hint should come from that
-        // one constraint that just got removed.
+        // A suspended persistent constraint can outlive a keyboard focus change.
+        // Destroying it must not consume the hint of another active constraint.
+        if matches!(&reason, ConstraintRemove::Destroyed(c) if !c.is_active()) {
+            return;
+        }
+
         let Some(target) = self.niri.pointer_constraint_position_hint.take() else {
             // The client never sent a position hint.
             return;
