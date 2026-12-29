@@ -3128,7 +3128,7 @@ impl State {
                         pointer_locked = true;
                     }
                     PointerConstraint::Confined(confine) => {
-                        pointer_confined = Some((under.clone(), confine.region().cloned()));
+                        pointer_confined = Some((under.0.clone(), confine.region().cloned()));
                     }
                 }
             });
@@ -3230,36 +3230,48 @@ impl State {
 
         let under = self.niri.contents_under(new_pos);
 
-        // Handle confined pointer.
-        if let Some((focus_surface, region)) = pointer_confined {
-            let mut prevent = false;
-
-            // Prevent the pointer from leaving the focused surface.
-            if Some(&focus_surface.0) != under.surface.as_ref().map(|(s, _)| s) {
-                prevent = true;
-            }
-
-            // Prevent the pointer from leaving the confine region, if any.
-            if let Some(region) = region {
-                let new_pos_within_surface = new_pos - focus_surface.1;
-                if !region.contains(new_pos_within_surface.to_i32_round()) {
-                    prevent = true;
+        // When an overlay receives pointer focus, keep the parent's bounds
+        // only while the cursor remains inside its current input and confine
+        // regions. A move, resize or new region can invalidate those bounds.
+        if pointer_confined.is_some() {
+            self.niri.obscured_confine = None;
+        } else if let Some(surface) = &self.niri.obscured_confine {
+            let local = self.niri.confine_local_position(surface, pos);
+            pointer_confined = with_pointer_constraint(surface, &pointer, |c| {
+                let c = c?;
+                let local = local?;
+                if c.region()
+                    .is_some_and(|r| !r.contains(local.to_i32_round()))
+                {
+                    return None;
                 }
+                Some((surface.clone(), c.region().cloned()))
+            });
+            if pointer_confined.is_none() {
+                self.niri.obscured_confine = None;
             }
+        }
 
-            if prevent {
+        if let Some((surface, region)) = pointer_confined {
+            // Constrain to the surface's input area, not just the pixels
+            // where it happens to be the topmost surface (#4192).
+            let local = match &under.surface {
+                Some((hit, origin)) if hit == &surface => Some(new_pos - *origin),
+                _ => self.niri.confine_local_position(&surface, new_pos),
+            };
+
+            if !local.is_some_and(|p| region.as_ref().is_none_or(|r| r.contains(p.to_i32_round())))
+            {
                 pointer.relative_motion(
                     self,
-                    Some(focus_surface),
+                    self.niri.pointer_contents.surface.clone(),
                     &RelativeMotionEvent {
                         delta: event.delta(),
                         delta_unaccel: event.delta_unaccel(),
                         time: event.time(),
                     },
                 );
-
                 pointer.frame(self);
-
                 return;
             }
         }

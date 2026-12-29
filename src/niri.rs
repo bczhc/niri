@@ -442,6 +442,9 @@ pub struct Niri {
     pub notified_activity_this_iteration: bool,
     pub pointer_inside_hot_corner: bool,
     pub pointer_constraint_position_hint: Option<Point<f64, Logical>>,
+    /// A persistent confinement whose owner still has keyboard focus while the
+    /// pointer visits an overlapping surface.
+    pub obscured_confine: Option<WlSurface>,
     /// Recheck constraints after refreshing pointer focus, even if the mouse hasn't moved.
     recheck_constraint_on_focus_change: bool,
     pub tablet_cursor_location: Option<Point<f64, Logical>>,
@@ -1518,6 +1521,7 @@ impl State {
                     // As with forced pointer leave, don't warp on a later destroy.
                     self.niri.pointer_constraint_position_hint = None;
                 }
+                self.niri.obscured_confine = None;
                 self.niri.recheck_constraint_on_focus_change = true;
             }
 
@@ -3161,6 +3165,7 @@ impl Niri {
             notified_activity_this_iteration: false,
             pointer_inside_hot_corner: false,
             pointer_constraint_position_hint: None,
+            obscured_confine: None,
             recheck_constraint_on_focus_change: false,
             tablet_cursor_location: None,
             gesture_swipe_3f_cumulative: None,
@@ -3881,6 +3886,41 @@ impl Niri {
     pub fn window_under_cursor(&self) -> Option<&Mapped> {
         let pos = self.seat.get_pointer().unwrap().current_location();
         self.window_under(pos)
+    }
+
+    /// Hit-test just the confining toplevel, even behind a floating window or
+    /// notification. Keep normal hit testing for event delivery.
+    pub fn confine_local_position(
+        &self,
+        surface: &WlSurface,
+        pos: Point<f64, Logical>,
+    ) -> Option<Point<f64, Logical>> {
+        if !self.keyboard_focus.is_layout()
+            || self.layout.is_overview_open()
+            || self.is_locked()
+            || self.screenshot_ui.is_open()
+            || self.window_mru_ui.is_open()
+            || self.exit_confirm_dialog.is_open()
+        {
+            return None;
+        }
+
+        let (output, pos) = self.output_under(pos)?;
+        let mon = self.layout.monitor_for_output(output)?;
+        let (ws, geo) = mon.workspace_under(pos)?;
+        let pos = pos - geo.loc;
+        let (tile, tile_pos, _) = ws
+            .tiles_with_render_positions()
+            .find(|(tile, _, visible)| *visible && tile.window().is_wl_surface(surface))?;
+        let (_, HitType::Input { win_pos }) = HitType::hit_tile(tile, tile_pos, pos)? else {
+            return None;
+        };
+
+        // A popup or subsurface can extend outside the parent's own input area.
+        let local = pos - win_pos;
+        let (_, offset) =
+            under_from_surface_tree(surface, local, (0, 0), WindowSurfaceType::TOPLEVEL)?;
+        Some(local - offset.to_f64())
     }
 
     /// Returns contents under the given point.

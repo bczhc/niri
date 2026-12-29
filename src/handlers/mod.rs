@@ -202,10 +202,24 @@ impl PointerConstraintsHandler for State {
 
     fn remove_constraint(
         &mut self,
-        _surface: &WlSurface,
+        surface: &WlSurface,
         pointer: &PointerHandle<Self>,
         reason: ConstraintRemove,
     ) {
+        // Smithay deactivates the constraint when pointer focus leaves the
+        // surface. Only persistent constraints survive that transition.
+        if matches!(reason, ConstraintRemove::PointerLeave(_)) {
+            if self.niri.keyboard_focus.surface() == Some(surface)
+                && with_pointer_constraint(surface, pointer, |c| {
+                    matches!(c.as_deref(), Some(PointerConstraint::Confined(_)))
+                })
+            {
+                self.niri.obscured_confine = Some(surface.clone());
+            }
+        } else if self.niri.obscured_confine.as_ref() == Some(surface) {
+            self.niri.obscured_confine = None;
+        }
+
         // A suspended persistent constraint can outlive a keyboard focus change.
         // Destroying it must not consume the hint of another active constraint.
         if matches!(&reason, ConstraintRemove::Destroyed(c) if !c.is_active()) {
