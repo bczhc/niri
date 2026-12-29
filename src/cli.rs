@@ -81,6 +81,10 @@ pub enum Msg {
     PickWindow,
     /// Pick a color from the screen with the mouse.
     PickColor,
+    /// Print the pointer location in global logical coordinates.
+    Pointer,
+    /// Print whether the pointer has an active lock or confinement.
+    HasPointerConstraints,
     /// Perform an action.
     Action {
         #[command(subcommand)]

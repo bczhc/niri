@@ -559,6 +559,11 @@ pub enum Action {
     #[knuffel(skip)]
     LoadConfigFile(#[knuffel(argument)] Option<String>),
     #[knuffel(skip)]
+    SetPointer {
+        x: f64,
+        y: f64,
+    },
+    #[knuffel(skip)]
     MruAdvance {
         direction: MruDirection,
         scope: Option<MruScope>,
@@ -972,6 +977,7 @@ impl From<niri_ipc::Action> for Action {
             niri_ipc::Action::SetWindowUrgent { id } => Self::SetWindowUrgent(id),
             niri_ipc::Action::UnsetWindowUrgent { id } => Self::UnsetWindowUrgent(id),
             niri_ipc::Action::LoadConfigFile { path } => Self::LoadConfigFile(path),
+            niri_ipc::Action::SetPointer { x, y } => Self::SetPointer { x, y },
             niri_ipc::Action::ForceSendFrameCallbacks {} => Self::ForceSendFrameCallbacks,
         }
     }

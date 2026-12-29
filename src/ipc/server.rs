@@ -28,6 +28,7 @@ use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction};
 use smithay::reexports::rustix::fs::unlink;
 use smithay::utils::SERIAL_COUNTER;
+use smithay::wayland::pointer_constraints::with_pointer_constraint;
 use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer};
 
 use crate::backend::IpcOutputMap;
@@ -161,7 +162,7 @@ fn socket_dir() -> anyhow::Result<PathBuf> {
     Ok(runtime_dir)
 }
 
-fn on_new_ipc_client(state: &mut State, stream: UnixStream) {
+pub(crate) fn on_new_ipc_client(state: &mut State, stream: UnixStream) {
     let _span = tracy_client::span!("on_new_ipc_client");
     trace!("new IPC client connected");
 
@@ -386,6 +387,38 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
             let result = rx.recv().await;
             let color = result.map_err(|_| String::from("error getting picked color"))?;
             Response::PickedColor(color)
+        }
+        Request::Pointer | Request::HasPointerConstraints => {
+            let (tx, rx) = async_channel::bounded(1);
+            ctx.event_loop.insert_idle(move |state| {
+                let pointer = state.niri.seat.get_pointer();
+                let response = if matches!(request, Request::Pointer) {
+                    Response::Pointer(pointer.map(|pointer| {
+                        let location = pointer.current_location();
+                        niri_ipc::Pointer {
+                            location: niri_ipc::Point {
+                                x: location.x,
+                                y: location.y,
+                            },
+                        }
+                    }))
+                } else {
+                    let has_pointer_constraints = pointer.is_some_and(|pointer| {
+                        pointer.current_focus().is_some_and(|surface| {
+                            with_pointer_constraint(&surface, &pointer, |constraint| {
+                                constraint.is_some_and(|c| c.is_active())
+                            })
+                        })
+                    });
+                    Response::HasPointerConstraints(niri_ipc::HasPointerConstraints {
+                        has_pointer_constraints,
+                    })
+                };
+                let _ = tx.send_blocking(response);
+            });
+            rx.recv()
+                .await
+                .map_err(|_| String::from("error querying pointer"))?
         }
         Request::Action(action) => {
             validate_action(&action)?;

@@ -81,6 +81,10 @@ pub enum Request {
     FocusedOutput,
     /// Request information about the focused window.
     FocusedWindow,
+    /// Request the pointer location in global logical coordinates.
+    Pointer,
+    /// Check for an active lock or confinement on the pointer's focused surface.
+    HasPointerConstraints,
     /// Request picking a window and get its information.
     PickWindow,
     /// Request picking a color from the screen.
@@ -159,6 +163,10 @@ pub enum Response {
     PickedWindow(Option<Window>),
     /// Information about the picked color.
     PickedColor(Option<PickedColor>),
+    /// Information about the pointer, if the seat has one.
+    Pointer(Option<Pointer>),
+    /// Whether the pointer has an active lock or confinement.
+    HasPointerConstraints(HasPointerConstraints),
     /// Output configuration change result.
     OutputConfigChanged(OutputConfigChanged),
     /// Information about the overview.
@@ -181,6 +189,32 @@ pub struct Overview {
 pub struct PickedColor {
     /// Color values as red, green, blue, each ranging from 0.0 to 1.0.
     pub rgb: [f64; 3],
+}
+
+/// A position in logical pixels.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, PartialOrd)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct Point {
+    /// Horizontal coordinate.
+    pub x: f64,
+    /// Vertical coordinate.
+    pub y: f64,
+}
+
+/// Pointer information.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct Pointer {
+    /// Location in the global compositor space.
+    pub location: Point,
+}
+
+/// Pointer constraint status.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct HasPointerConstraints {
+    /// True when a lock or confinement is active on the pointer's focused surface.
+    pub has_pointer_constraints: bool,
 }
 
 /// Actions that niri can perform.
@@ -1233,6 +1267,15 @@ pub enum Action {
         /// If unset, reloads the current config file.
         #[cfg_attr(feature = "clap", arg(long))]
         path: Option<String>,
+    },
+    /// Set the pointer position in logical pixels within the global compositor space.
+    SetPointer {
+        /// X coordinate in logical pixels.
+        #[cfg_attr(feature = "clap", arg(allow_hyphen_values = true))]
+        x: f64,
+        /// Y coordinate in logical pixels.
+        #[cfg_attr(feature = "clap", arg(allow_hyphen_values = true))]
+        y: f64,
     },
     /// Force-send frame callbacks to all windows.
     ///

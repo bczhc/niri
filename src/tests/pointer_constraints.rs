@@ -823,3 +823,204 @@ fn passthrough_hidden_from_window_lists() {
     assert!(pet_at(&mut f, 960.));
     assert_eq!(keyboard_focus(&mut f, id), None);
 }
+
+// Send the old wire format through the actual IPC server. No global NIRI_SOCKET
+// or running Wayland session is involved.
+fn ipc(f: &mut Fixture, request: serde_json::Value) -> serde_json::Value {
+    use std::io::{ErrorKind, Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, Instant};
+
+    let (mut client, server) = UnixStream::pair().unwrap();
+    crate::ipc::server::on_new_ipc_client(f.niri_state(), server);
+    writeln!(client, "{request}").unwrap();
+    client.set_nonblocking(true).unwrap();
+    let mut reply = Vec::new();
+    let start = Instant::now();
+    while !reply.ends_with(b"\n") {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "IPC timeout: {request}"
+        );
+        f.state.server.dispatch();
+        match client.read_to_end(&mut reply) {
+            Err(e) if e.kind() == ErrorKind::WouldBlock => (),
+            other => panic!("unexpected IPC disconnect: {other:?}"),
+        }
+    }
+    serde_json::from_slice(&reply).unwrap()
+}
+
+fn assert_ipc_constraints(f: &mut Fixture, expected: bool) {
+    use serde_json::json;
+
+    assert_eq!(
+        ipc(f, json!("HasPointerConstraints")),
+        json!({"Ok":{"HasPointerConstraints":{"has_pointer_constraints":expected}}})
+    );
+}
+
+#[test]
+fn ipc_pointer_coordinates() {
+    use serde_json::json;
+
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    assert_ipc_constraints(&mut f, false);
+    for (x, y) in [(200.25, 300.5), (960., 540.)] {
+        assert_eq!(
+            ipc(&mut f, json!({"Action":{"SetPointer":{"x":x,"y":y}}})),
+            json!({"Ok":"Handled"})
+        );
+        assert_eq!(
+            f.niri().seat.get_pointer().unwrap().current_location(),
+            Point::from((x, y))
+        );
+        assert_eq!(
+            ipc(&mut f, json!("Pointer")),
+            json!({"Ok":{"Pointer":{"location":{"x":x,"y":y}}}})
+        );
+    }
+}
+
+#[test]
+fn ipc_pointer_constraints_follow_focus() {
+    for confine in [false, true] {
+        let (mut f, id, game, _, pointer, _) = set_up();
+        f.niri_state().move_cursor(Point::from((200., 200.)));
+        f.double_roundtrip(id);
+        let client = f.client(id);
+        let constraints = client.state.pointer_constraints.as_ref().unwrap();
+        let events = ConstraintEvents::default();
+        let lifetime = Lifetime::Persistent;
+        let (lock, confinement) = if confine {
+            (
+                None,
+                Some(
+                    constraints
+                        .confine_pointer(&game, &pointer, None, lifetime, &client.qh, events),
+                ),
+            )
+        } else {
+            (
+                Some(constraints.lock_pointer(&game, &pointer, None, lifetime, &client.qh, events)),
+                None,
+            )
+        };
+        f.double_roundtrip(id);
+        // The pointer is over the game, but a floating window has keyboard focus.
+        assert_ipc_constraints(&mut f, false);
+        f.niri().layout.focus_tiling();
+        f.double_roundtrip(id);
+        assert_ipc_constraints(&mut f, true);
+        f.niri().layout.focus_floating();
+        f.double_roundtrip(id);
+        assert_ipc_constraints(&mut f, false);
+        f.niri().layout.focus_tiling();
+        f.double_roundtrip(id);
+        assert_ipc_constraints(&mut f, true);
+        if let Some(lock) = lock {
+            lock.destroy();
+        }
+        if let Some(confinement) = confinement {
+            confinement.destroy();
+        }
+        f.double_roundtrip(id);
+        assert_ipc_constraints(&mut f, false);
+    }
+}
+
+// Exercise both ends of the CLI against a private headless instance. Cargo
+// doesn't build the niri executable for library tests, so opt in explicitly.
+#[test]
+#[ignore = "requires NIRI_TEST_CLI pointing to a built niri and a private XDG_RUNTIME_DIR"]
+fn ipc_pointer_cli() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use serde_json::{json, Value};
+
+    use crate::ipc::server::IpcServer;
+
+    let bin = std::env::var_os("NIRI_TEST_CLI").unwrap();
+    let mut f = Fixture::new();
+    let server = IpcServer::start(&f.niri().event_loop, Some("test-pointer".as_ref())).unwrap();
+    let path = server.socket_path.clone().unwrap();
+    f.niri().ipc_server = Some(server);
+    f.niri_state().ipc_keyboard_layouts_changed();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let game = map_window(&mut f, id, "game", (1920, 1080));
+    let msg = |f: &mut Fixture, args: &[&str]| {
+        let mut process = Command::new(&bin)
+            .env(niri_ipc::socket::SOCKET_PATH_ENV, &path)
+            .arg("msg")
+            .args(args)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while process.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(10) {
+                let _ = process.kill();
+                let _ = process.wait();
+                panic!("niri msg timed out: {args:?}");
+            }
+            f.state.server.dispatch();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let output = process.wait_with_output().unwrap();
+        assert!(output.status.success(), "{args:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let query =
+        |f: &mut Fixture, name| serde_json::from_str::<Value>(&msg(f, &["-j", name])).unwrap();
+    msg(&mut f, &["action", "set-pointer", "-20.5", "30.25"]);
+    assert_eq!(
+        query(&mut f, "pointer"),
+        json!({"location":{"x":-20.5,"y":30.25}})
+    );
+    msg(&mut f, &["action", "set-pointer", "200", "200"]);
+    assert_eq!(
+        query(&mut f, "has-pointer-constraints"),
+        json!({"has_pointer_constraints":false})
+    );
+    let client = f.client(id);
+    let seat = client.state.seats.keys().next().unwrap();
+    let pointer = seat.get_pointer(&client.qh, Focus::default());
+    let lock = client
+        .state
+        .pointer_constraints
+        .as_ref()
+        .unwrap()
+        .lock_pointer(
+            &game,
+            &pointer,
+            None,
+            Lifetime::Persistent,
+            &client.qh,
+            ConstraintEvents::default(),
+        );
+    f.double_roundtrip(id);
+    // The two IPC calls used by toggle-gsr-ui, without launching GSR.
+    assert_eq!(
+        query(&mut f, "has-pointer-constraints"),
+        json!({"has_pointer_constraints":true})
+    );
+    msg(&mut f, &["action", "set-pointer", "960", "540"]);
+    assert_eq!(
+        query(&mut f, "pointer"),
+        json!({"location":{"x":960.0,"y":540.0}})
+    );
+    assert_eq!(msg(&mut f, &["pointer"]), "Pointer location: 960 540");
+    assert_eq!(
+        msg(&mut f, &["has-pointer-constraints"]),
+        "Pointer has constraints."
+    );
+    lock.destroy();
+    f.double_roundtrip(id);
+    assert_eq!(
+        msg(&mut f, &["has-pointer-constraints"]),
+        "Pointer does not have constraints."
+    );
+}

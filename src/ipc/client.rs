@@ -36,6 +36,8 @@ pub fn handle_msg(mut msg: Msg, json: bool, print_request: bool) -> anyhow::Resu
         Msg::FocusedOutput => Request::FocusedOutput,
         Msg::PickWindow => Request::PickWindow,
         Msg::PickColor => Request::PickColor,
+        Msg::Pointer => Request::Pointer,
+        Msg::HasPointerConstraints => Request::HasPointerConstraints,
         Msg::Action { action } => Request::Action(action.clone()),
         Msg::Output { output, action } => Request::Output {
             output: output.clone(),
@@ -331,6 +333,41 @@ pub fn handle_msg(mut msg: Msg, json: bool, print_request: bool) -> anyhow::Resu
                 println!("Hex: #{r:02x}{g:02x}{b:02x}");
             } else {
                 println!("No color was picked.");
+            }
+        }
+        Msg::Pointer => {
+            let Response::Pointer(pointer) = response else {
+                bail!("unexpected response: expected Pointer, got {response:?}");
+            };
+
+            if json {
+                let pointer =
+                    serde_json::to_string(&pointer).context("error formatting response")?;
+                println!("{pointer}");
+                return Ok(());
+            }
+
+            if let Some(pointer) = pointer {
+                println!(
+                    "Pointer location: {} {}",
+                    pointer.location.x, pointer.location.y
+                );
+            } else {
+                println!("No pointer.");
+            }
+        }
+        Msg::HasPointerConstraints => {
+            let Response::HasPointerConstraints(state) = response else {
+                bail!("unexpected response: expected HasPointerConstraints, got {response:?}");
+            };
+
+            if json {
+                let state = serde_json::to_string(&state).context("error formatting response")?;
+                println!("{state}");
+            } else if state.has_pointer_constraints {
+                println!("Pointer has constraints.");
+            } else {
+                println!("Pointer does not have constraints.");
             }
         }
         Msg::Action { .. } => {
