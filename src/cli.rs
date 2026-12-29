@@ -138,6 +138,8 @@ pub enum Msg {
     OverviewState,
     /// List screencasts.
     Casts,
+    /// List zoom state of outputs.
+    ZoomState,
     /// Send a raw JSON request to the compositor, reading from stdin.
     RawRequest,
 }

@@ -19,3 +19,4 @@ mod transactions;
 mod virtual_output;
 mod virtual_pointer;
 mod window_opening;
+mod zoom;
