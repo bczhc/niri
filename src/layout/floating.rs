@@ -390,6 +390,7 @@ impl<W: LayoutElement> FloatingSpace<W> {
         self.tiles.iter().position(|tile| tile.window().id() == id)
     }
 
+    #[cfg(test)]
     fn contains(&self, id: &W::Id) -> bool {
         self.idx_of(id).is_some()
     }
@@ -416,6 +417,17 @@ impl<W: LayoutElement> FloatingSpace<W> {
 
     pub fn is_empty(&self) -> bool {
         self.tiles.is_empty()
+    }
+
+    pub fn has_focusable_windows(&self) -> bool {
+        self.active_window_id.is_some()
+    }
+
+    fn first_focusable_window_id(&self) -> Option<W::Id> {
+        self.tiles
+            .iter()
+            .find(|tile| tile.window().is_focusable())
+            .map(|tile| tile.window().id().clone())
     }
 
     pub fn add_tile(&mut self, tile: Tile<W>, activate: bool) {
@@ -448,7 +460,7 @@ impl<W: LayoutElement> FloatingSpace<W> {
 
         win.request_size_once(size, true);
 
-        if activate || self.tiles.is_empty() {
+        if win.is_focusable() && (activate || self.active_window_id.is_none()) {
             self.active_window_id = Some(win.id().clone());
         }
 
@@ -521,11 +533,9 @@ impl<W: LayoutElement> FloatingSpace<W> {
         let mut tile = self.tiles.remove(idx);
         let data = self.data.remove(idx);
 
-        if self.tiles.is_empty() {
-            self.active_window_id = None;
-        } else if Some(tile.window().id()) == self.active_window_id.as_ref() {
-            // The active tile was removed, make the topmost tile active.
-            self.active_window_id = Some(self.tiles[0].window().id().clone());
+        if Some(tile.window().id()) == self.active_window_id.as_ref() {
+            // The active tile was removed, make the topmost focusable tile active.
+            self.active_window_id = self.first_focusable_window_id();
         }
 
         // Stop interactive resize.
@@ -572,7 +582,10 @@ impl<W: LayoutElement> FloatingSpace<W> {
     }
 
     pub fn activate_window_without_raising(&mut self, id: &W::Id) -> bool {
-        if !self.contains(id) {
+        let Some(idx) = self.idx_of(id) else {
+            return false;
+        };
+        if !self.tiles[idx].window().is_focusable() {
             return false;
         }
 
@@ -584,6 +597,9 @@ impl<W: LayoutElement> FloatingSpace<W> {
         let Some(idx) = self.idx_of(id) else {
             return false;
         };
+        if !self.tiles[idx].window().is_focusable() {
+            return false;
+        }
 
         self.raise_window(idx, 0);
         self.active_window_id = Some(id.clone());
@@ -856,7 +872,7 @@ impl<W: LayoutElement> FloatingSpace<W> {
         let center = self.data[active_idx].center();
 
         let result = zip(&self.tiles, &self.data)
-            .filter(|(tile, _)| tile.window().id() != active_id)
+            .filter(|(tile, _)| tile.window().id() != active_id && tile.window().is_focusable())
             .map(|(tile, data)| (tile, distance(center, data.center())))
             .filter(|(_, dist)| *dist > 0.)
             .min_by(|(_, dist_a), (_, dist_b)| f64::total_cmp(dist_a, dist_b));
@@ -888,6 +904,7 @@ impl<W: LayoutElement> FloatingSpace<W> {
     pub fn focus_leftmost(&mut self) {
         let result = self
             .tiles_with_offsets()
+            .filter(|(tile, _)| tile.window().is_focusable())
             .min_by(|(_, pos_a), (_, pos_b)| f64::total_cmp(&pos_a.x, &pos_b.x));
         if let Some((tile, _)) = result {
             let id = tile.window().id().clone();
@@ -898,6 +915,7 @@ impl<W: LayoutElement> FloatingSpace<W> {
     pub fn focus_rightmost(&mut self) {
         let result = self
             .tiles_with_offsets()
+            .filter(|(tile, _)| tile.window().is_focusable())
             .max_by(|(_, pos_a), (_, pos_b)| f64::total_cmp(&pos_a.x, &pos_b.x));
         if let Some((tile, _)) = result {
             let id = tile.window().id().clone();
@@ -908,6 +926,7 @@ impl<W: LayoutElement> FloatingSpace<W> {
     pub fn focus_topmost(&mut self) {
         let result = self
             .tiles_with_offsets()
+            .filter(|(tile, _)| tile.window().is_focusable())
             .min_by(|(_, pos_a), (_, pos_b)| f64::total_cmp(&pos_a.y, &pos_b.y));
         if let Some((tile, _)) = result {
             let id = tile.window().id().clone();
@@ -918,6 +937,7 @@ impl<W: LayoutElement> FloatingSpace<W> {
     pub fn focus_bottommost(&mut self) {
         let result = self
             .tiles_with_offsets()
+            .filter(|(tile, _)| tile.window().is_focusable())
             .max_by(|(_, pos_a), (_, pos_b)| f64::total_cmp(&pos_a.y, &pos_b.y));
         if let Some((tile, _)) = result {
             let id = tile.window().id().clone();
@@ -1062,6 +1082,13 @@ impl<W: LayoutElement> FloatingSpace<W> {
             data.set_logical_pos(data.logical_pos + offset);
         }
 
+        let is_focusable = self.tiles[tile_idx].window().is_focusable();
+        if !is_focusable && self.active_window_id.as_ref() == Some(id) {
+            self.active_window_id = self.first_focusable_window_id();
+        } else if is_focusable && self.active_window_id.is_none() {
+            self.active_window_id = Some(id.clone());
+        }
+
         true
     }
 
@@ -1072,6 +1099,7 @@ impl<W: LayoutElement> FloatingSpace<W> {
         view_rect: Rectangle<f64, Logical>,
         focus_ring: bool,
         layer: RenderLayer,
+        base_visible: bool,
         push: &mut dyn FnMut(FloatingSpaceRenderElement<R>),
     ) {
         let scale = Scale::from(self.scale);
@@ -1079,7 +1107,7 @@ impl<W: LayoutElement> FloatingSpace<W> {
         // Draw the closing windows on top of the other windows.
         //
         // FIXME: I guess this should rather preserve the stacking order when the window is closed.
-        if layer.is_normal() {
+        if base_visible && layer.is_normal() {
             for closing in self.closing_windows.iter().rev() {
                 if let Some(elem) = closing.render(ctx.as_gles(), view_rect, scale) {
                     push(elem.into());
@@ -1089,8 +1117,10 @@ impl<W: LayoutElement> FloatingSpace<W> {
 
         let active = self.active_window_id.clone();
         for (tile, tile_pos) in self.tiles_with_render_positions() {
-            // Skip tiles belonging to a different render layer.
             if layer.is_normal() == tile.is_moving_between_workspaces() {
+                continue;
+            }
+            if !base_visible && tile.window().rules().float_above_fullscreen != Some(true) {
                 continue;
             }
 
@@ -1393,9 +1423,18 @@ impl<W: LayoutElement> FloatingSpace<W> {
 
         if let Some(id) = &self.active_window_id {
             assert!(!self.tiles.is_empty());
-            assert!(self.contains(id), "active window must be present in tiles");
+            let idx = self
+                .idx_of(id)
+                .expect("active window must be present in tiles");
+            assert!(
+                self.tiles[idx].window().is_focusable(),
+                "active window must be focusable"
+            );
         } else {
-            assert!(self.tiles.is_empty());
+            assert!(
+                !self.tiles.iter().any(|tile| tile.window().is_focusable()),
+                "when there are focusable tiles, active_window_id must be Some"
+            );
         }
 
         if let Some(resize) = &self.interactive_resize {

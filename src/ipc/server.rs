@@ -34,6 +34,7 @@ use crate::backend::IpcOutputMap;
 use crate::handlers::image_copy_capture::{source_mapped_id, source_output};
 use crate::input::pick_window_grab::PickWindowGrab;
 use crate::layout::workspace::WorkspaceId;
+use crate::layout::LayoutElement as _;
 use crate::niri::State;
 use crate::utils::{version, with_toplevel_role};
 use crate::window::Mapped;
@@ -71,6 +72,11 @@ struct EventStreamSender {
 }
 
 impl IpcServer {
+    #[cfg(test)]
+    pub(crate) fn listed_window_count(&self) -> usize {
+        self.event_stream_state.borrow().windows.windows.len()
+    }
+
     pub fn start(
         event_loop: &LoopHandle<'static, State>,
         wayland_socket_name: Option<&OsStr>,
@@ -709,6 +715,10 @@ impl State {
         let mut seen = HashSet::new();
         let mut focused_id = None;
         layout.with_windows(|mapped, _, ws_id, window_layout| {
+            if !mapped.is_focusable() {
+                return;
+            }
+
             let id = mapped.id().get();
             seen.insert(id);
 

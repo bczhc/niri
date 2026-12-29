@@ -648,3 +648,178 @@ fn notification_appearing_under_confined_pointer() {
     confine.destroy();
     f.double_roundtrip(id);
 }
+
+fn setup_passthrough() -> (Fixture, ClientId, WlSurface) {
+    let config = Config::parse_mem(
+        r#"
+        window-rule {
+            match title="^Open Orpheus Desktop Pet$"
+            float-above-fullscreen true
+            input-passthrough true
+            open-focused true
+        }
+        window-rule {
+            match title="^overlay$"
+            open-floating true
+            open-focused true
+        }
+        "#,
+    )
+    .unwrap();
+    let mut f = Fixture::with_config(config);
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let game = map_window(&mut f, id, "game", (1920, 1080));
+
+    // Fixed-size toplevels should float without an explicit open-floating rule.
+    let pet = f.client(id).create_window();
+    let surface = pet.surface.clone();
+    pet.set_title("Open Orpheus Desktop Pet");
+    pet.xdg_toplevel.set_min_size(300, 200);
+    pet.xdg_toplevel.set_max_size(300, 200);
+    pet.commit();
+    f.double_roundtrip(id);
+    let pet = f.client(id).window(&surface);
+    pet.attach_new_buffer();
+    pet.set_size(300, 200);
+    pet.ack_last_and_commit();
+    f.double_roundtrip(id);
+    f.niri_complete_animations();
+    f.double_roundtrip(id);
+    assert_eq!(keyboard_focus(&mut f, id).as_ref(), Some(&game));
+    assert!(pet_at(&mut f, 960.));
+    (f, id, game)
+}
+
+fn pet_at(f: &mut Fixture, x: f64) -> bool {
+    f.niri()
+        .layout
+        .active_workspace()
+        .unwrap()
+        .floating_passthrough_window_under(Point::from((x, 540.)))
+        .is_some()
+}
+
+fn fullscreen_game(f: &mut Fixture, id: ClientId, game: &WlSurface) {
+    let window = f.client(id).window(game);
+    window.set_fullscreen(None);
+    window.commit();
+    f.double_roundtrip(id);
+    f.client(id).window(game).ack_last_and_commit();
+    f.double_roundtrip(id);
+    f.niri_complete_animations();
+    f.double_roundtrip(id);
+    let ws = f.niri().layout.active_workspace().unwrap();
+    assert!(!ws.is_floating_visible());
+    // Only the game and the explicitly opted-in overlay are mapped.
+    assert_eq!(
+        ws.tiles_with_render_positions()
+            .filter(|(_, _, visible)| *visible)
+            .count(),
+        2
+    );
+    assert!(pet_at(f, 960.));
+}
+
+#[test]
+fn passthrough_click_over_fullscreen() {
+    let (mut f, id, game) = setup_passthrough();
+    fullscreen_game(&mut f, id, &game);
+
+    let client = f.client(id);
+    let focus = Focus::default();
+    let seat = client.state.seats.keys().next().unwrap();
+    let _pointer = seat.get_pointer(&client.qh, focus.clone());
+    let vp = client.state.virtual_pointer();
+    f.niri_state().move_cursor(Point::from((960., 540.)));
+    f.double_roundtrip(id);
+    assert_eq!(focus.lock().unwrap().surface.as_ref(), Some(&game));
+    vp.button(0, 0x110, wl_pointer::ButtonState::Pressed);
+    vp.button(0, 0x110, wl_pointer::ButtonState::Released);
+    vp.frame();
+    f.double_roundtrip(id);
+    assert_eq!(focus.lock().unwrap().presses, [game.clone()]);
+    assert_eq!(keyboard_focus(&mut f, id), Some(game));
+}
+
+#[test]
+fn passthrough_mod_drag() {
+    use smithay::backend::input::{InputEvent, InputTime, KeyState, Keycode};
+
+    use super::test_input_backend::{TestInputBackend, TestKeyboardKeyEvent};
+
+    let (mut f, id, game) = setup_passthrough();
+    fullscreen_game(&mut f, id, &game);
+    let vp = f.client(id).state.virtual_pointer();
+    f.niri_state().move_cursor(Point::from((960., 540.)));
+    f.double_roundtrip(id);
+    let meta = |f: &mut Fixture, state| {
+        f.niri_state()
+            .process_input_event(InputEvent::<TestInputBackend>::Keyboard {
+                event: TestKeyboardKeyEvent {
+                    time: InputTime::from_micros(0),
+                    code: Keycode::new(125 + 8), // KEY_LEFTMETA
+                    state,
+                    count: 1,
+                },
+            });
+    };
+    meta(&mut f, KeyState::Pressed);
+    vp.button(0, 0x110, wl_pointer::ButtonState::Pressed);
+    vp.frame();
+    f.double_roundtrip(id);
+    vp.motion(0, 400., 0.);
+    vp.frame();
+    f.double_roundtrip(id);
+    // Let the initial drag animation catch up before dropping the window.
+    f.niri_complete_animations();
+    f.double_roundtrip(id);
+    assert!(f.niri().layout.interactive_move_is_moving());
+    assert_eq!(keyboard_focus(&mut f, id).as_ref(), Some(&game));
+    vp.button(0, 0x110, wl_pointer::ButtonState::Released);
+    vp.frame();
+    f.double_roundtrip(id);
+    meta(&mut f, KeyState::Released);
+    f.niri_complete_animations();
+    f.double_roundtrip(id);
+    assert!(!pet_at(&mut f, 960.));
+    assert!(pet_at(&mut f, 1360.));
+    assert!(!f.client(id).state.surfaces[&game]
+        .keyboard_events_received
+        .iter()
+        .any(|event| matches!(event, super::client::KeyboardEvent::Leave)));
+    assert_eq!(keyboard_focus(&mut f, id), Some(game));
+}
+
+#[test]
+fn passthrough_behind_normal_float() {
+    let (mut f, id, _) = setup_passthrough();
+    let overlay = map_window(&mut f, id, "overlay", (300, 200));
+    assert_eq!(keyboard_focus(&mut f, id), Some(overlay));
+    assert!(!pet_at(&mut f, 960.));
+}
+
+#[test]
+fn passthrough_hidden_from_window_lists() {
+    use crate::ui::mru::WindowMru;
+
+    let (mut f, id, game) = setup_passthrough();
+    let check = |f: &mut Fixture, count: usize| {
+        let niri = f.niri();
+        assert_eq!(niri.layout.windows().count(), count + 1);
+        assert_eq!(
+            niri.ipc_server.as_ref().unwrap().listed_window_count(),
+            count
+        );
+        assert_eq!(niri.foreign_toplevel_state.listed_window_count(), count);
+        assert_eq!(WindowMru::new(niri).is_empty(), count == 0);
+    };
+    check(&mut f, 1);
+    let window = f.client(id).window(&game);
+    window.attach_null();
+    window.commit();
+    f.double_roundtrip(id);
+    check(&mut f, 0);
+    assert!(pet_at(&mut f, 960.));
+    assert_eq!(keyboard_focus(&mut f, id), None);
+}

@@ -58,6 +58,7 @@ window-rule {
     variable-refresh-rate true
     default-column-display "tabbed"
     default-floating-position x=100 y=200 relative-to="bottom-left"
+    float-above-fullscreen true
     scroll-factor 0.75
     pinch-sensitivity 1.25
     on-xdg-activate "focus"
@@ -803,6 +804,27 @@ window-rule {
     default-window-height { proportion 0.5; }
     // 80% of the screen wide.
     default-column-width { proportion 0.8; }
+}
+```
+
+#### `float-above-fullscreen`
+
+Keep a floating window visible over a fullscreen window on the same workspace.
+This option is specific to this fork and defaults to `false`.
+
+#### `input-passthrough`
+
+Use this fork's `input-passthrough` rule for floating overlays such as desktop pets.
+Pointer events go to the window underneath. The overlay stays out of keyboard focus,
+the recent windows switcher, IPC window lists and foreign toplevel lists.
+You can still move it by holding Mod and dragging with the left mouse button.
+
+```kdl
+window-rule {
+    match title="^Open Orpheus Desktop Pet$"
+    open-floating true
+    float-above-fullscreen true
+    input-passthrough true
 }
 ```
 

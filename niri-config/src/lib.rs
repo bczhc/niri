@@ -1384,6 +1384,8 @@ mod tests {
                 default-floating-position x=100 y=-200 relative-to="bottom-left"
                 on-xdg-activate "ignore"
                 variable-refresh-rate "fullscreen-only"
+                float-above-fullscreen true
+                input-passthrough true
 
                 focus-ring {
                     off
@@ -2385,6 +2387,9 @@ mod tests {
                     geometry_corner_radius: None,
                     clip_to_geometry: None,
                     baba_is_float: None,
+                    float_above_fullscreen: Some(
+                        true,
+                    ),
                     block_out_from: None,
                     variable_refresh_rate: Some(
                         FullscreenOnly,
@@ -2411,6 +2416,9 @@ mod tests {
                     ),
                     tiled_state: None,
                     offscreen_fps: None,
+                    input_passthrough: Some(
+                        true,
+                    ),
                     background_effect: BackgroundEffectRule {
                         xray: None,
                         blur: None,

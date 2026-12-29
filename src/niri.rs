@@ -3850,6 +3850,14 @@ impl Niri {
     /// The cursor may be inside the window's activation region, but not within the window's input
     /// region.
     pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<&Mapped> {
+        self.window_under_for_action(pos, false)
+    }
+
+    pub fn window_under_for_action(
+        &self,
+        pos: Point<f64, Logical>,
+        for_move: bool,
+    ) -> Option<&Mapped> {
         if self.exit_confirm_dialog.is_open()
             || self.is_locked()
             || self.screenshot_ui.is_open()
@@ -3873,6 +3881,17 @@ impl Niri {
 
         if self.is_layout_obscured_under(output, pos_within_output) {
             return None;
+        }
+
+        if for_move {
+            let mon = self.layout.monitor_for_output(output)?;
+            if let Some((ws, geo)) = mon.workspace_under(pos_within_output) {
+                if let Some(window) =
+                    ws.floating_passthrough_window_under(pos_within_output - geo.loc)
+                {
+                    return Some(window);
+                }
+            }
         }
 
         let (window, _loc) = self.layout.window_under(output, pos_within_output)?;

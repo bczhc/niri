@@ -326,6 +326,10 @@ pub trait LayoutElement {
 
     fn rules(&self) -> &ResolvedWindowRules;
 
+    fn is_focusable(&self) -> bool {
+        self.rules().input_passthrough != Some(true)
+    }
+
     /// Runs periodic clean-up tasks.
     fn refresh(&self);
 
@@ -595,6 +599,11 @@ impl<W: LayoutElement> InteractiveMoveState<W> {
             InteractiveMoveState::Moving(move_) => Some(move_),
             _ => None,
         }
+    }
+
+    fn takes_focus(&self) -> bool {
+        self.moving()
+            .is_some_and(|m| m.tile.window().is_focusable())
     }
 
     fn moving_mut(&mut self) -> Option<&mut InteractiveMoveData<W>> {
@@ -2457,7 +2466,10 @@ impl<W: LayoutElement> Layout<W> {
 
     pub fn focus_with_output(&self) -> Option<(&W, &Output)> {
         if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
-            return Some((move_.tile.window(), &move_.output));
+            // Dragging an input-passthrough overlay must leave focus on the workspace.
+            if move_.tile.window().is_focusable() {
+                return Some((move_.tile.window(), &move_.output));
+            }
         }
 
         let MonitorSet::Normal {
@@ -2970,7 +2982,10 @@ impl<W: LayoutElement> Layout<W> {
             if output.is_none_or(|output| mon.output == *output) {
                 let is_active = self.is_active
                     && idx == *active_monitor_idx
-                    && !matches!(self.interactive_move, Some(InteractiveMoveState::Moving(_)));
+                    && !self
+                        .interactive_move
+                        .as_ref()
+                        .is_some_and(InteractiveMoveState::takes_focus);
                 mon.set_overview_progress(self.overview_progress.as_ref());
                 mon.update_render_elements(is_active);
             }
@@ -5035,7 +5050,7 @@ impl<W: LayoutElement> Layout<W> {
 
             win.set_active_in_column(true);
             win.set_floating(move_.is_floating);
-            win.set_activated(true);
+            win.set_activated(win.is_focusable());
 
             win.set_interactive_resize(None);
 
@@ -5066,7 +5081,10 @@ impl<W: LayoutElement> Layout<W> {
                 for (idx, mon) in monitors.iter_mut().enumerate() {
                     let is_active = self.is_active
                         && idx == *active_monitor_idx
-                        && !matches!(self.interactive_move, Some(InteractiveMoveState::Moving(_)));
+                        && !self
+                            .interactive_move
+                            .as_ref()
+                            .is_some_and(InteractiveMoveState::takes_focus);
 
                     if ongoing_scrolling_dnd.is_some() && self.overview_open {
                         // Begin the scroll on new monitors and when opening the overview.

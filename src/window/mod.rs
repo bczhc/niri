@@ -114,6 +114,9 @@ pub struct ResolvedWindowRules {
     /// Whether to bob this window up and down.
     pub baba_is_float: Option<bool>,
 
+    /// Whether this floating window should render above fullscreen windows.
+    pub float_above_fullscreen: Option<bool>,
+
     /// Whether to block out this window from certain render targets.
     pub block_out_from: Option<BlockOutFrom>,
 
@@ -131,6 +134,9 @@ pub struct ResolvedWindowRules {
 
     /// Keep sending frame callbacks at this FPS even when this window is invisible.
     pub offscreen_fps: f64,
+
+    /// Whether to pass through input events to windows below.
+    pub input_passthrough: Option<bool>,
 
     /// Background effect configuration.
     pub background_effect: BackgroundEffect,
@@ -310,6 +316,9 @@ impl ResolvedWindowRules {
                 if let Some(x) = rule.baba_is_float {
                     resolved.baba_is_float = Some(x);
                 }
+                if let Some(x) = rule.float_above_fullscreen {
+                    resolved.float_above_fullscreen = Some(x);
+                }
                 if let Some(x) = rule.block_out_from {
                     resolved.block_out_from = Some(x);
                 }
@@ -327,6 +336,9 @@ impl ResolvedWindowRules {
                 }
                 if let Some(x) = rule.offscreen_fps {
                     resolved.offscreen_fps = x.0;
+                }
+                if let Some(x) = rule.input_passthrough {
+                    resolved.input_passthrough = Some(x);
                 }
 
                 resolved

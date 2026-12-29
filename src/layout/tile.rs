@@ -924,6 +924,14 @@ impl<W: LayoutElement> Tile<W> {
     }
 
     pub fn hit(&self, point: Point<f64, Logical>) -> Option<HitType> {
+        if !self.window.is_focusable() {
+            return None;
+        }
+
+        self.hit_ignoring_passthrough(point)
+    }
+
+    pub fn hit_ignoring_passthrough(&self, point: Point<f64, Logical>) -> Option<HitType> {
         let offset = self.bob_offset();
         let point = point - offset;
 

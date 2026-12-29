@@ -30,6 +30,7 @@ use smithay::wayland::shell::xdg::{
 };
 
 use crate::handlers::image_copy_capture::WindowSourceMappedId;
+use crate::layout::LayoutElement as _;
 use crate::niri::State;
 use crate::protocols::EmptyData;
 use crate::window::mapped::MappedId;
@@ -73,6 +74,11 @@ pub struct ForeignToplevelGlobalData {
 }
 
 impl ForeignToplevelManagerState {
+    #[cfg(test)]
+    pub(crate) fn listed_window_count(&self) -> usize {
+        self.toplevels.len()
+    }
+
     pub fn new<D, F>(display: &DisplayHandle, filter: F) -> Self
     where
         D: GlobalDispatch<ZwlrForeignToplevelManagerV1, ForeignToplevelGlobalData>,
@@ -111,7 +117,12 @@ pub fn refresh(state: &mut State) {
 
     // Handle closed windows.
     protocol_state.toplevels.retain(|surface, data| {
-        if state.niri.layout.find_window_and_output(surface).is_some() {
+        if state
+            .niri
+            .layout
+            .find_window_and_output(surface)
+            .is_some_and(|(mapped, _)| mapped.is_focusable())
+        {
             return true;
         }
 
@@ -132,6 +143,10 @@ pub fn refresh(state: &mut State) {
     // the previous window and only then activate the newly focused window.
     let mut focused = None;
     state.niri.layout.with_windows(|mapped, output, _, _| {
+        if !mapped.is_focusable() {
+            return;
+        }
+
         let toplevel = mapped.toplevel();
         let wl_surface = toplevel.wl_surface();
         with_toplevel_role_and_current(toplevel, |role, cur| {

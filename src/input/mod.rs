@@ -3627,15 +3627,17 @@ impl State {
                 }
             }
 
-            if let Some(mapped) = self.niri.window_under_cursor() {
+            let move_click = button == Some(MouseButton::Left) && !pointer.is_grabbed();
+            let location = pointer.current_location();
+            let mod_move = move_click && mod_down && !is_overview_open;
+            if let Some(mapped) = self.niri.window_under_for_action(location, mod_move) {
                 let window = mapped.window.clone();
+                let focusable = mapped.is_focusable();
 
                 // Check if we need to start an interactive move.
-                if button == Some(MouseButton::Left) && !pointer.is_grabbed() {
+                if move_click {
                     if is_overview_open || mod_down {
-                        let location = pointer.current_location();
-
-                        if !is_overview_open {
+                        if !is_overview_open && focusable {
                             self.niri.layout.activate_window(&window);
                         }
 
@@ -3733,7 +3735,7 @@ impl State {
                     }
                 }
 
-                if !is_overview_open {
+                if !is_overview_open && focusable {
                     self.niri.layout.activate_window(&window);
                 }
 
