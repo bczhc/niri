@@ -138,8 +138,8 @@ pub enum Msg {
     Casts,
     /// List zoom state of outputs.
     ZoomState,
-    /// Print whether the pointer has active pointer constraints.
-    HasPointerConstraints,
+    /// Print the active pointer constraints state.
+    PointerConstraints,
 }
 
 #[derive(Clone, Debug, clap::ValueEnum)]

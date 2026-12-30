@@ -144,8 +144,8 @@ pub enum Request {
     Casts,
     /// Request information about zoom state.
     ZoomState,
-    /// Request whether the pointer is currently grabbed.
-    HasPointerConstraints,
+    /// Request the pointer constraints state.
+    PointerConstraints,
 }
 
 /// Reply from niri to client.
@@ -200,16 +200,18 @@ pub enum Response {
     Casts(Vec<Cast>),
     /// Map from output name to zoom state.
     ZoomState(HashMap<String, Zoom>),
-    /// Whether the pointer is currently grabbed.
-    HasPointerConstraints(HasPointerConstraints),
+    /// Information about active pointer constraints.
+    PointerConstraints(PointerConstraints),
 }
 
-/// Whether the pointer has active pointer constraints.
-#[derive(Serialize, Deserialize, Debug, Clone)]
+/// Information about active pointer constraints.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-pub struct HasPointerConstraints {
-    /// Whether the pointer has pointer constraints.
-    pub has_pointer_constraints: bool,
+pub struct PointerConstraints {
+    /// Whether the pointer is confined.
+    pub confined: bool,
+    /// Whether the pointer is locked.
+    pub locked: bool,
 }
 
 /// Overview information.

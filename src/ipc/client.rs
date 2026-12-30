@@ -9,7 +9,7 @@ use niri_ipc::socket::Socket;
 use niri_ipc::{
     Action, Cast, CastKind, CastTarget, Event, KeyboardLayouts, LogicalOutput, Mode, Output,
     OutputConfigChanged, Overview, Request, Response, Transform, Window, WindowLayout, Zoom,
-    ScreenshotUiEvent, HasPointerConstraints,
+    ScreenshotUiEvent, PointerConstraints,
 };
 use serde_json::json;
 
@@ -65,7 +65,7 @@ pub fn handle_msg(mut msg: Msg, json: bool) -> anyhow::Result<()> {
         Msg::ScreenshotState => Request::ScreenshotState,
         Msg::Casts => Request::Casts,
         Msg::ZoomState => Request::ZoomState,
-        Msg::HasPointerConstraints => Request::HasPointerConstraints,
+        Msg::PointerConstraints => Request::PointerConstraints,
     };
 
     let mut socket = Socket::connect().context("error connecting to the niri socket")?;
@@ -659,9 +659,9 @@ pub fn handle_msg(mut msg: Msg, json: bool) -> anyhow::Result<()> {
                 println!();
             }
         }
-        Msg::HasPointerConstraints => {
-            let Response::HasPointerConstraints(state) = response else {
-                bail!("unexpected response: expected HasPointerConstraints, got {response:?}");
+        Msg::PointerConstraints => {
+            let Response::PointerConstraints(state) = response else {
+                bail!("unexpected response: expected PointerConstraints, got {response:?}");
             };
 
             if json {
@@ -670,14 +670,9 @@ pub fn handle_msg(mut msg: Msg, json: bool) -> anyhow::Result<()> {
                 return Ok(());
             }
 
-            let HasPointerConstraints {
-                has_pointer_constraints,
-            } = state;
-            if has_pointer_constraints {
-                println!("Pointer has constraints.");
-            } else {
-                println!("Pointer does not have constraints.");
-            }
+            let PointerConstraints { confined, locked } = state;
+            println!("Confined: {}", if confined { "yes" } else { "no" });
+            println!("Locked: {}", if locked { "yes" } else { "no" });
         }
     }
 
