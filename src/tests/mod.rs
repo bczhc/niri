@@ -11,6 +11,7 @@ mod desktop;
 mod floating;
 mod fullscreen;
 mod layer_shell;
+mod launcher;
 mod monitor_wake;
 mod pointer_constraints;
 mod pointer_warping;

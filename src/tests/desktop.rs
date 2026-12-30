@@ -7,7 +7,7 @@ use super::pointer_constraints::{keyboard_focus, map_window};
 use super::test_input_backend::{TestInputBackend, TestKeyboardKeyEvent};
 use super::Fixture;
 
-fn key(f: &mut Fixture, evdev: u32, state: KeyState) {
+pub(super) fn key(f: &mut Fixture, evdev: u32, state: KeyState) {
     f.niri_state()
         .process_input_event(InputEvent::<TestInputBackend>::Keyboard {
             event: TestKeyboardKeyEvent {
