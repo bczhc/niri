@@ -83,7 +83,7 @@ pub enum Msg {
     PickColor,
     /// Print the pointer location in global logical coordinates.
     Pointer,
-    /// Print whether the pointer has an active lock or confinement.
+    /// Legacy combined query. Use pointer-constraints to distinguish a lock from confinement.
     HasPointerConstraints,
     /// Report confinement and locking separately for the pointer's focused surface.
     PointerConstraints,

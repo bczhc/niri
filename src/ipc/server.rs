@@ -403,6 +403,7 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
                         }
                     }))
                 } else {
+                    // Report the pointer focus, not a confining parent behind an overlay.
                     let mut status = niri_ipc::PointerConstraints::default();
                     if let Some(pointer) = pointer {
                         if let Some(surface) = pointer.current_focus() {

@@ -532,16 +532,20 @@ fn check_overlay(notification: bool) {
         f.double_roundtrip(id);
         handle.current_location()
     };
+    assert_ipc_constraints(&mut f, false, true);
     // Cross the edge in small increments so we cannot jump over the obstruction.
     for x in (790..=960).step_by(10) {
         assert_eq!(step(&mut f, 10., 0.), Point::from((x as f64, y)));
     }
     assert_eq!(focus.lock().unwrap().surface.as_ref(), Some(&overlay));
     assert_eq!(keyboard_focus(&mut f, id), Some(game.clone()));
+    // #4192: IPC follows pointer focus even though the game's bounds still apply.
+    assert_ipc_constraints(&mut f, false, false);
     // The overlay should not be an escape hatch out of the parent's region.
     assert_eq!(step(&mut f, 400., 0.), Point::from((960., y)));
     assert_eq!(step(&mut f, 180., 0.), Point::from((1140., y)));
     assert_eq!(focus.lock().unwrap().surface.as_ref(), Some(&game));
+    assert_ipc_constraints(&mut f, false, true);
     use ConstraintEvent::{Confined, Unconfined};
     assert_eq!(*events.lock().unwrap(), [Confined, Unconfined, Confined]);
     assert_eq!(step(&mut f, -180., 0.), Point::from((960., y)));
@@ -1052,6 +1056,40 @@ fn ipc_pointer_cli() {
         msg(&mut f, &["has-pointer-constraints"]),
         "Pointer does not have constraints."
     );
+    // GSR overlay keyboard interactivity depends on locked, not on confinement.
+    assert_eq!(
+        query(&mut f, "pointer-constraints"),
+        json!({"confined":false,"locked":false})
+    );
+    let client = f.client(id);
+    let confine = client
+        .state
+        .pointer_constraints
+        .as_ref()
+        .unwrap()
+        .confine_pointer(
+            &game,
+            &pointer,
+            None,
+            Lifetime::Persistent,
+            &client.qh,
+            ConstraintEvents::default(),
+        );
+    f.double_roundtrip(id);
+    assert_eq!(
+        query(&mut f, "pointer-constraints"),
+        json!({"confined":true,"locked":false})
+    );
+    assert_eq!(
+        msg(&mut f, &["pointer-constraints"]),
+        "Confined: yes\nLocked: no"
+    );
+    assert_eq!(
+        query(&mut f, "has-pointer-constraints"),
+        json!({"has_pointer_constraints":true})
+    );
+    confine.destroy();
+    f.double_roundtrip(id);
     // Exercise the positional UUID and result protocol used by screenshot-blocked.
     f.niri_state().backend.headless().add_renderer().unwrap();
     msg(&mut f, &["action", "set-zoom-level", "2.0"]);

@@ -83,7 +83,7 @@ pub enum Request {
     FocusedWindow,
     /// Request the pointer location in global logical coordinates.
     Pointer,
-    /// Check for an active lock or confinement on the pointer's focused surface.
+    /// Legacy combined query. Use [Request::PointerConstraints] to distinguish the two states.
     HasPointerConstraints,
     /// Report confinement and locking separately for the pointer's focused surface.
     PointerConstraints,
@@ -259,6 +259,9 @@ pub struct HasPointerConstraints {
 }
 
 /// Active pointer constraints for the pointer's focused surface.
+///
+/// Both fields are false over an unconstrained overlay, even when a game underneath
+/// retains keyboard focus and constrains the pointer's range of motion.
 #[derive(Serialize, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct PointerConstraints {
