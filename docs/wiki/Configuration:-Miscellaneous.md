@@ -206,147 +206,33 @@ cursor {
 }
 ```
 
-#### `shake` (cursor.shake)
+#### `shake`
 
-<sup>Since: 25.??</sup>
-
-Niri supports a "shake to locate" feature (also called "shake-to-find" or "locate cursor") that temporarily enlarges the cursor when you shake the pointer rapidly in a small area, making it easier to spot. The shake options live inside the `cursor` block under the nested `shake` section:
-
-`off` disables the feature shake-to-locate.
+This fork can temporarily enlarge the cursor when you shake the mouse.
+Enable it inside `cursor`. It is disabled by default.
 
 ```kdl
 cursor {
-    xcursor-theme "breeze_cursors"
-    xcursor-size 48
-
     shake {
-        off
-        max-multiplier 2.5
+        on
+        max-multiplier 4.0
         behavior "hold"
-        cooldown-ms 400
-        stopped-threshold-ms 50
-        shake-relax-ms 150
-        post-expand-delay-ms 250
-        expand-duration-ms 200
-        decay-duration-ms 300
-        shake-interval-ms 400
+        shake-interval-ms 500
         min-diagonal 100.0
         sensitivity 2.0
     }
 }
 ```
 
-#### `max-multiplier`
+Niri tracks movement over `shake-interval-ms` milliseconds.
+It ignores movements whose bounding box has a diagonal shorter than `min-diagonal`.
+The cursor grows when the total distance traveled divided by that diagonal exceeds `sensitivity`.
 
-Maximum cursor scale multiplier applied when a shake is detected. For example, `2.5` means the cursor grows to 250% of its normal size.
-
-```kdl
-shake {
-    max-multiplier 2.5
-}
-```
-
-#### `behavior`
-
-Selects the shake behaviour.
-  - `"hold"` (default): keep the cursor enlarged while the pointer is moving; when the pointer stops the shrink animation is scheduled.
-  - `"intensity"`: keep the cursor enlarged while shake intensity is high; start shrinking when intensity drops below `sensitivity`.
-
-```kdl
-shake {
-    behavior "hold"
-}
-```
-
-#### `cooldown-ms`
-
-After a shrink (decay) completes, ignore new shake-triggered expansions until this many milliseconds have passed. Prevents immediate re-expansions when the pointer is noisy.
-
-```kdl
-shake {
-    cooldown-ms 400
-}
-```
-
-#### `stopped-threshold-ms`
-
-Only for `behavior "hold"`. The pointer is considered "stopped" if no motion has been observed for this many milliseconds; when stopped the shrink is scheduled after `post-expand-delay-ms`.
-
-```kdl
-shake {
-    stopped-threshold-ms 50
-}
-```
-
-#### `shake-relax-ms`
-
-Only for `behavior "intensity"`. How long the shake factor must remain below `sensitivity` before decay is scheduled. Prevents transient dips from triggering shrink.
-
-```kdl
-shake {
-    shake-relax-ms 150
-}
-```
-
-#### `post-expand-delay-ms`
-
-When the cursor is enlarged, this is the additional delay (ms) after the expansion animation finishes before the shrink animation (decay) is started. Once decay begins it will not be interrupted by further pointer movement.
-
-```kdl
-shake {
-    post-expand-delay-ms 250
-}
-```
-
-#### `expand-duration-ms`
-
-Duration of the expansion animation (how fast the cursor grows when a shake is detected).
-
-```kdl
-shake {
-    expand-duration-ms 200
-}
-```
-
-#### decay-duration-ms
-
-Duration of the decay/shrink animation (how fast the cursor returns to normal size).
-
-```kdl
-shake {
-    decay-duration-ms 300
-}
-```
-
-#### shake-interval-ms
-
-Time window used to gather recent pointer positions for shake detection. Positions older than this window are ignored. Larger windows make detection consider more motion; smaller windows focus on very recent movement.
-
-```kdl
-shake {
-    shake-interval-ms 400
-}
-```
-
-#### min-diagonal
-
-Minimum bounding-box diagonal of the recent movement history to consider for shake detection. This prevents tiny jitter from triggering the effect. Only when the bounding box diagonal of the recorded movement exceeds this value can a shake be detected.
-
-```kdl
-shake {
-    min-diagonal 100.0
-}
-```
-
-#### sensitivity
-
-Threshold on the ratio path-length/diagonal used to detect a shake. The algorithm computes the total path length travelled inside the `shake-interval-ms` window and divides it by the bounding-box diagonal; if that ratio exceeds `sensitivity` a shake is detected. KDE uses `2.0` as a sensible default (path must be at least twice the diagonal).
-
-```kdl
-shake {
-    sensitivity 2.0
-}
-```
+- `max-multiplier` sets how large the cursor grows relative to its normal size.
+- `behavior "hold"` keeps it enlarged until the pointer stops moving for `stopped-threshold-ms`.
+- `behavior "intensity"` uses `shake-relax-ms` to decide how long to wait for shaking to subside.
+- `expand-duration-ms` and `decay-duration-ms` set the lengths of the two animations.
+- `post-expand-delay-ms` delays shrinking. After shrinking, `cooldown-ms` delays the next expansion.
 
 ### `overview`
 
