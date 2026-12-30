@@ -449,3 +449,77 @@ fn floating_window_center_at_fractional_scale() {
         }
     }
 }
+
+#[test]
+fn zoom_screenshot_keeps_source_pixels_outside_the_viewport() {
+    use niri_config::ZoomMovementMode;
+    let config = Config::parse_mem(
+        r#"
+        hotkey-overlay { skip-at-startup; }
+        output "headless-1" { scale 1.5; }
+        window-rule { open-floating true; }
+    "#,
+    )
+    .unwrap();
+    let mut f = Fixture::with_config(config);
+    f.niri_state().backend.headless().add_renderer().unwrap();
+    f.add_output(1, (1200, 900));
+    let output = f.niri_output(1);
+    let id = f.add_client();
+    let surface = map_window(&mut f, id, "red", (200, 160));
+    let window = f.client(id).window(&surface);
+    let red = window
+        .spbm
+        .create_u32_rgba_buffer(u32::MAX, 0, 0, u32::MAX, &window.qh, ());
+    surface.attach(Some(&red), 0, 0);
+    surface.commit();
+    f.double_roundtrip(id);
+    f.niri_complete_animations();
+    f.niri().layout.set_zoom_level(
+        &output,
+        3.,
+        Point::from((0., 0.)),
+        &ZoomMovementMode::CursorFollow,
+        false,
+    );
+    f.niri_complete_animations();
+    f.niri_state()
+        .open_screenshot_ui(false, false, None, String::new());
+    f.niri().screenshot_ui.select_full_screen(output);
+    let state = f.niri_state();
+    let (size, pixels) = state
+        .backend
+        .with_primary_renderer(|renderer| {
+            state
+                .niri
+                .screenshot_ui
+                .capture(renderer, true, 3., Point::from((0., 0.)))
+                .unwrap()
+        })
+        .unwrap();
+    assert_eq!((size.w, size.h), (1200, 900));
+    let pixel = |x: usize, y: usize| {
+        let i = 4 * (y * 1200 + x);
+        &pixels[i..i + 4]
+    };
+    let (_, original) = state
+        .backend
+        .with_primary_renderer(|renderer| {
+            state
+                .niri
+                .screenshot_ui
+                .capture(renderer, false, 1., Point::from((0., 0.)))
+                .unwrap()
+        })
+        .unwrap();
+    assert!(
+        original == pixels,
+        "zoom altered the captured source pixels"
+    );
+    // The red floating window is centered beyond the visible top-left third.
+    assert_eq!(pixel(600, 450), &[255, 0, 0, 255]);
+    assert_ne!(pixel(200, 150), pixel(600, 450));
+    assert_ne!(pixel(900, 450), pixel(600, 450));
+    key(&mut f, 1, KeyState::Pressed);
+    assert!(!f.niri().screenshot_ui.is_open());
+}
