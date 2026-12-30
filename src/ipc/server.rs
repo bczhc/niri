@@ -28,7 +28,7 @@ use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction};
 use smithay::reexports::rustix::fs::unlink;
 use smithay::utils::SERIAL_COUNTER;
-use smithay::wayland::pointer_constraints::with_pointer_constraint;
+use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerConstraint};
 use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer};
 
 use crate::backend::IpcOutputMap;
@@ -388,7 +388,7 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
             let color = result.map_err(|_| String::from("error getting picked color"))?;
             Response::PickedColor(color)
         }
-        Request::Pointer | Request::HasPointerConstraints => {
+        Request::Pointer | Request::HasPointerConstraints | Request::PointerConstraints => {
             let (tx, rx) = async_channel::bounded(1);
             ctx.event_loop.insert_idle(move |state| {
                 let pointer = state.niri.seat.get_pointer();
@@ -403,16 +403,26 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
                         }
                     }))
                 } else {
-                    let has_pointer_constraints = pointer.is_some_and(|pointer| {
-                        pointer.current_focus().is_some_and(|surface| {
+                    let mut status = niri_ipc::PointerConstraints::default();
+                    if let Some(pointer) = pointer {
+                        if let Some(surface) = pointer.current_focus() {
                             with_pointer_constraint(&surface, &pointer, |constraint| {
-                                constraint.is_some_and(|c| c.is_active())
-                            })
+                                if let Some(active) = constraint.filter(|c| c.is_active()) {
+                                    match &*active {
+                                        PointerConstraint::Confined(_) => status.confined = true,
+                                        PointerConstraint::Locked(_) => status.locked = true,
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    if matches!(request, Request::PointerConstraints) {
+                        Response::PointerConstraints(status)
+                    } else {
+                        Response::HasPointerConstraints(niri_ipc::HasPointerConstraints {
+                            has_pointer_constraints: status.confined || status.locked,
                         })
-                    });
-                    Response::HasPointerConstraints(niri_ipc::HasPointerConstraints {
-                        has_pointer_constraints,
-                    })
+                    }
                 };
                 let _ = tx.send_blocking(response);
             });

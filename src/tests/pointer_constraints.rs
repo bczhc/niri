@@ -856,12 +856,16 @@ pub(super) fn ipc(f: &mut Fixture, request: serde_json::Value) -> serde_json::Va
     serde_json::from_slice(&reply).unwrap()
 }
 
-fn assert_ipc_constraints(f: &mut Fixture, expected: bool) {
+fn assert_ipc_constraints(f: &mut Fixture, locked: bool, confined: bool) {
     use serde_json::json;
 
     assert_eq!(
+        ipc(f, json!("PointerConstraints")),
+        json!({"Ok":{"PointerConstraints":{"confined": confined,"locked":locked}}})
+    );
+    assert_eq!(
         ipc(f, json!("HasPointerConstraints")),
-        json!({"Ok":{"HasPointerConstraints":{"has_pointer_constraints":expected}}})
+        json!({"Ok":{"HasPointerConstraints":{"has_pointer_constraints":locked || confined}}})
     );
 }
 
@@ -871,7 +875,7 @@ fn ipc_pointer_coordinates() {
 
     let mut f = Fixture::new();
     f.add_output(1, (1920, 1080));
-    assert_ipc_constraints(&mut f, false);
+    assert_ipc_constraints(&mut f, false, false);
     for (x, y) in [(200.25, 300.5), (960., 540.)] {
         assert_eq!(
             ipc(&mut f, json!({"Action":{"SetPointer":{"x":x,"y":y}}})),
@@ -914,16 +918,16 @@ fn ipc_pointer_constraints_follow_focus() {
         };
         f.double_roundtrip(id);
         // The pointer is over the game, but a floating window has keyboard focus.
-        assert_ipc_constraints(&mut f, false);
+        assert_ipc_constraints(&mut f, false, false);
         f.niri().layout.focus_tiling();
         f.double_roundtrip(id);
-        assert_ipc_constraints(&mut f, true);
+        assert_ipc_constraints(&mut f, !confine, confine);
         f.niri().layout.focus_floating();
         f.double_roundtrip(id);
-        assert_ipc_constraints(&mut f, false);
+        assert_ipc_constraints(&mut f, false, false);
         f.niri().layout.focus_tiling();
         f.double_roundtrip(id);
-        assert_ipc_constraints(&mut f, true);
+        assert_ipc_constraints(&mut f, !confine, confine);
         if let Some(lock) = lock {
             lock.destroy();
         }
@@ -931,7 +935,7 @@ fn ipc_pointer_constraints_follow_focus() {
             confinement.destroy();
         }
         f.double_roundtrip(id);
-        assert_ipc_constraints(&mut f, false);
+        assert_ipc_constraints(&mut f, false, false);
     }
 }
 
@@ -1007,6 +1011,14 @@ fn ipc_pointer_cli() {
             ConstraintEvents::default(),
         );
     f.double_roundtrip(id);
+    assert_eq!(
+        query(&mut f, "pointer-constraints"),
+        json!({"confined":false,"locked":true})
+    );
+    assert_eq!(
+        msg(&mut f, &["pointer-constraints"]),
+        "Confined: no\nLocked: yes"
+    );
     // The two IPC calls used by toggle-gsr-ui, without launching GSR.
     assert_eq!(
         query(&mut f, "has-pointer-constraints"),

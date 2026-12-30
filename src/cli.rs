@@ -85,6 +85,8 @@ pub enum Msg {
     Pointer,
     /// Print whether the pointer has an active lock or confinement.
     HasPointerConstraints,
+    /// Report confinement and locking separately for the pointer's focused surface.
+    PointerConstraints,
     /// Perform an action.
     Action {
         #[command(subcommand)]

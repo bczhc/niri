@@ -85,6 +85,8 @@ pub enum Request {
     Pointer,
     /// Check for an active lock or confinement on the pointer's focused surface.
     HasPointerConstraints,
+    /// Report confinement and locking separately for the pointer's focused surface.
+    PointerConstraints,
     /// Request picking a window and get its information.
     PickWindow,
     /// Request picking a color from the screen.
@@ -192,6 +194,8 @@ pub enum Response {
     Pointer(Option<Pointer>),
     /// Whether the pointer has an active lock or confinement.
     HasPointerConstraints(HasPointerConstraints),
+    /// Detailed state of the active pointer constraint.
+    PointerConstraints(PointerConstraints),
     /// Output configuration change result.
     OutputConfigChanged(OutputConfigChanged),
     /// Information about the overview.
@@ -252,6 +256,16 @@ pub struct Pointer {
 pub struct HasPointerConstraints {
     /// True when a lock or confinement is active on the pointer's focused surface.
     pub has_pointer_constraints: bool,
+}
+
+/// Active pointer constraints for the pointer's focused surface.
+#[derive(Serialize, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct PointerConstraints {
+    /// Whether the pointer is confined.
+    pub confined: bool,
+    /// Whether the pointer is locked.
+    pub locked: bool,
 }
 
 /// Actions that niri can perform.

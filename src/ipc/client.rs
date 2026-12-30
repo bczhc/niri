@@ -8,8 +8,8 @@ use niri_config::OutputName;
 use niri_ipc::socket::Socket;
 use niri_ipc::{
     Action, Cast, CastKind, CastTarget, Event, KeyboardLayouts, LogicalOutput, Mode, Output,
-    OutputConfigChanged, Overview, Request, Response, Transform, Window, WindowLayout, Zoom,
-    ScreenshotUiEvent,
+    OutputConfigChanged, Overview, Request, Response, ScreenshotUiEvent, Transform, Window,
+    WindowLayout, Zoom,
 };
 use serde_json::json;
 
@@ -39,6 +39,7 @@ pub fn handle_msg(mut msg: Msg, json: bool, print_request: bool) -> anyhow::Resu
         Msg::PickColor => Request::PickColor,
         Msg::Pointer => Request::Pointer,
         Msg::HasPointerConstraints => Request::HasPointerConstraints,
+        Msg::PointerConstraints => Request::PointerConstraints,
         Msg::Action { action } => Request::Action(action.clone()),
         Msg::Output { output, action } => Request::Output {
             output: output.clone(),
@@ -369,6 +370,20 @@ pub fn handle_msg(mut msg: Msg, json: bool, print_request: bool) -> anyhow::Resu
                 );
             } else {
                 println!("No pointer.");
+            }
+        }
+        Msg::PointerConstraints => {
+            let Response::PointerConstraints(state) = response else {
+                bail!("unexpected response: expected PointerConstraints, got {response:?}");
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string(&state).context("error formatting response")?
+                );
+            } else {
+                println!("Confined: {}", if state.confined { "yes" } else { "no" });
+                println!("Locked: {}", if state.locked { "yes" } else { "no" });
             }
         }
         Msg::HasPointerConstraints => {
