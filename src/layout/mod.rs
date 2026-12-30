@@ -4952,13 +4952,23 @@ impl<W: LayoutElement> Layout<W> {
                         );
                     }
                     InsertPosition::Floating => {
+                        // A fast drop may precede the end of the pickup animation. Keep
+                        // the rendered position for animating, but anchor a passthrough
+                        // overlay at the final pointer position.
+                        let drop_loc =
+                            if move_.tile.window().rules().input_passthrough == Some(true) {
+                                move_.tile.stop_move_animations();
+                                move_.tile_render_location(overview_zoom)
+                            } else {
+                                tile_render_loc
+                            };
                         let mut tile = move_.tile;
                         tile.floating_pos = None;
 
                         match insert_ws {
                             InsertWorkspace::Existing(_) => {
                                 if let Some(offset) = offset {
-                                    let pos = (tile_render_loc - offset).downscale(overview_zoom);
+                                    let pos = (drop_loc - offset).downscale(overview_zoom);
                                     let pos =
                                         mon.workspaces[ws_idx].floating_logical_to_size_frac(pos);
                                     tile.floating_pos = Some(pos);
@@ -5009,7 +5019,9 @@ impl<W: LayoutElement> Layout<W> {
                     .unwrap();
                 let new_tile_render_loc = ws_geo.loc + tile_offset.upscale(overview_zoom);
 
-                tile.animate_move_from((tile_render_loc - new_tile_render_loc).downscale(overview_zoom));
+                tile.animate_move_from(
+                    (tile_render_loc - new_tile_render_loc).downscale(overview_zoom),
+                );
 
                 // Interactive move into floating barely animates (it doesn't really move after
                 // being dropped), so setting it as moving between workspaces would just cause it to

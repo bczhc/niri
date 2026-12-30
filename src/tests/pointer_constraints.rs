@@ -749,6 +749,15 @@ fn passthrough_click_over_fullscreen() {
 
 #[test]
 fn passthrough_mod_drag() {
+    drag_pet(false);
+}
+
+#[test]
+fn passthrough_quick_release_uses_pointer_position() {
+    drag_pet(true);
+}
+
+fn drag_pet(quick: bool) {
     use smithay::backend::input::{InputEvent, InputTime, KeyState, Keycode};
 
     use super::test_input_backend::{TestInputBackend, TestKeyboardKeyEvent};
@@ -775,12 +784,13 @@ fn passthrough_mod_drag() {
     f.double_roundtrip(id);
     vp.motion(0, 400., 0.);
     vp.frame();
-    f.double_roundtrip(id);
-    // Let the initial drag animation catch up before dropping the window.
-    f.niri_complete_animations();
-    f.double_roundtrip(id);
-    assert!(f.niri().layout.interactive_move_is_moving());
-    assert_eq!(keyboard_focus(&mut f, id).as_ref(), Some(&game));
+    if !quick {
+        f.double_roundtrip(id);
+        f.niri_complete_animations();
+        f.double_roundtrip(id);
+        assert!(f.niri().layout.interactive_move_is_moving());
+        assert_eq!(keyboard_focus(&mut f, id).as_ref(), Some(&game));
+    }
     vp.button(0, 0x110, wl_pointer::ButtonState::Released);
     vp.frame();
     f.double_roundtrip(id);
@@ -788,7 +798,9 @@ fn passthrough_mod_drag() {
     f.niri_complete_animations();
     f.double_roundtrip(id);
     assert!(!pet_at(&mut f, 960.));
-    assert!(pet_at(&mut f, 1360.));
+    // Both edges of the 300px pet must follow the original center grab.
+    assert!(pet_at(&mut f, 1211.));
+    assert!(pet_at(&mut f, 1509.));
     assert!(!f.client(id).state.surfaces[&game]
         .keyboard_events_received
         .iter()
