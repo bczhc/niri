@@ -2031,6 +2031,28 @@ mod tests {
                 hide_after_inactive_ms: Some(
                     3000,
                 ),
+                shake: ShakeConfig {
+                    off: true,
+                    max_multiplier: 4.5,
+                    post_expand_delay_ms: 250,
+                    expand_duration_ms: 200,
+                    decay_duration_ms: 300,
+                    shake_interval_ms: 400,
+                    min_diagonal: 100.0,
+                    sensitivity: 2.0,
+                    cooldown_ms: Some(
+                        400,
+                    ),
+                    behavior: Some(
+                        "hold",
+                    ),
+                    stopped_threshold_ms: Some(
+                        50,
+                    ),
+                    shake_relax_ms: Some(
+                        150,
+                    ),
+                },
                 scale_with_zoom: false,
             },
             screenshot_path: ScreenshotPath(
@@ -2459,6 +2481,8 @@ mod tests {
                             saturation: None,
                         },
                     },
+                    force_render: None,
+                    force_render_fps: None,
                 },
             ],
             layer_rules: [

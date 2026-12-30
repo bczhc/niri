@@ -318,25 +318,134 @@ fn force_render_delivers_offscreen_frames_only_for_matching_rules() {
     )
     .unwrap();
     let mut f = Fixture::with_config(config);
-    f.add_output(1, (1280, 720));
+    let state = f.niri_state();
+    state
+        .backend
+        .headless()
+        .add_test_output(&mut state.niri, 1, (1280, 720), false);
     let output = f.niri_output(1);
     let id = f.add_client();
-    let [normal, uncapped, capped] = ["normal", "uncapped", "capped"].map(|name| {
-        let surface = map_window(&mut f, id, name, (300, 300));
+    let surfaces =
+        ["normal", "uncapped", "capped"].map(|name| map_window(&mut f, id, name, (300, 300)));
+    for surface in &surfaces {
+        f.client(id).window(surface).ack_last_and_commit();
+    }
+    f.double_roundtrip(id);
+    f.niri_complete_animations();
+    // Drain upstream's mandatory configure callbacks before asking for new frames.
+    f.niri().send_frame_callbacks(&output, true);
+    f.niri()
+        .output_state
+        .get_mut(&output)
+        .unwrap()
+        .frame_callback_sequence += 1;
+    let [normal, uncapped, capped] = surfaces.map(|surface| {
         let done = Arc::new(SyncData::default());
         surface.frame(&f.client(id).qh, done.clone());
         surface.commit();
         f.double_roundtrip(id);
         done
     });
+    f.niri()
+        .output_state
+        .get_mut(&output)
+        .unwrap()
+        .frame_callback_sequence += 1;
     // A headless output hasn't selected a primary scanout for any window.
     f.niri().send_frame_callbacks(&output, true);
     f.double_roundtrip(id);
     assert!(uncapped.done.load(Ordering::Relaxed));
     assert!(!normal.done.load(Ordering::Relaxed));
     assert!(!capped.done.load(Ordering::Relaxed));
+    // Wait one 60 Hz interval after the initial configure callback.
+    std::thread::sleep(std::time::Duration::from_millis(20));
     assert_eq!(f.niri().send_throttle_frame_callbacks(), 60.);
     f.double_roundtrip(id);
     assert!(capped.done.load(Ordering::Relaxed));
     assert!(!normal.done.load(Ordering::Relaxed));
+}
+
+#[test]
+fn mru_fullscreen_game_and_browser_roundtrips() {
+    use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_toplevel;
+    let config = Config::parse_mem(
+        r#"
+        recent-windows {
+            binds {
+                Alt+Tab { next-window scope="output"; }
+            }
+            debounce-ms 1000
+            open-delay-ms 100
+        }
+    "#,
+    )
+    .unwrap();
+    let mut f = Fixture::with_config(config);
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    map_window(&mut f, id, "unrelated", (400, 300));
+    let browser = map_window(&mut f, id, "browser", (800, 600));
+    let game = map_window(&mut f, id, "game", (1920, 1080));
+    let window = f.client(id).window(&game);
+    window.set_fullscreen(None);
+    window.commit();
+    f.double_roundtrip(id);
+    f.client(id).window(&game).ack_last_and_commit();
+    f.double_roundtrip(id);
+    f.niri_complete_animations();
+    for index in 0..20 {
+        key(&mut f, 56, KeyState::Pressed);
+        key(&mut f, 15, KeyState::Pressed);
+        key(&mut f, 15, KeyState::Released);
+        key(&mut f, 56, KeyState::Released);
+        f.double_roundtrip(id);
+        f.niri_complete_animations();
+        f.double_roundtrip(id);
+        let expected = if index % 2 == 0 { &browser } else { &game };
+        assert_eq!(
+            keyboard_focus(&mut f, id).as_ref(),
+            Some(expected),
+            "switch {index}"
+        );
+        let window = f.client(id).window(&game);
+        let (_, cfg) = window.configures_received.last().unwrap();
+        assert!(
+            cfg.states.contains(&xdg_toplevel::State::Fullscreen),
+            "{cfg:?}"
+        );
+        assert_eq!(cfg.size, (1920, 1080));
+        window.ack_last_and_commit();
+    }
+}
+
+#[test]
+fn floating_window_center_at_fractional_scale() {
+    use serde_json::json;
+    for scale in [1.5, 1.75] {
+        let config = Config::parse_mem(&format!(
+            r#"
+            output "headless-1" {{ scale {scale}; }}
+            window-rule {{ open-floating true; }}
+        "#
+        ))
+        .unwrap();
+        let mut f = Fixture::with_config(config);
+        f.add_output(1, (2560, 1600));
+        let output = f.niri_output(1);
+        assert_eq!(output.current_scale().fractional_scale(), scale);
+        let id = f.add_client();
+        map_window(&mut f, id, "float", (501, 401));
+        f.double_roundtrip(id);
+        let reply = super::pointer_constraints::ipc(&mut f, json!("Windows"));
+        let layout = &reply["Ok"]["Windows"][0]["layout"];
+        for (axis, physical) in [2560., 1600.].into_iter().enumerate() {
+            let center = layout["tile_pos_in_workspace_view"][axis].as_f64().unwrap()
+                + layout["window_offset_in_tile"][axis].as_f64().unwrap()
+                + layout["window_size"][axis].as_f64().unwrap() / 2.;
+            assert!(
+                (center * scale - physical / 2.).abs() <= 1.,
+                "{scale} {layout}"
+            );
+        }
+    }
 }

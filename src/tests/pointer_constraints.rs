@@ -831,7 +831,7 @@ fn passthrough_hidden_from_window_lists() {
 
 // Send the old wire format through the actual IPC server. No global NIRI_SOCKET
 // or running Wayland session is involved.
-fn ipc(f: &mut Fixture, request: serde_json::Value) -> serde_json::Value {
+pub(super) fn ipc(f: &mut Fixture, request: serde_json::Value) -> serde_json::Value {
     use std::io::{ErrorKind, Read, Write};
     use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};

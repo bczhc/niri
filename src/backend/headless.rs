@@ -228,6 +228,16 @@ impl Headless {
     /// Add an output for testing (uses lowercase naming like `headless-1`).
     /// This is kept for backwards compatibility with tests.
     pub fn add_output(&mut self, niri: &mut Niri, n: u8, size: (u16, u16)) {
+        self.add_test_output(niri, n, size, true);
+    }
+
+    pub(crate) fn add_test_output(
+        &mut self,
+        niri: &mut Niri,
+        n: u8,
+        size: (u16, u16),
+        is_virtual: bool,
+    ) {
         let connector = format!("headless-{n}");
         let make = "niri".to_string();
         let model = "headless".to_string();
@@ -258,9 +268,11 @@ impl Headless {
             serial: Some(serial),
         });
 
-        output
-            .user_data()
-            .insert_if_missing(VirtualOutputMarker::default);
+        if is_virtual {
+            output
+                .user_data()
+                .insert_if_missing(VirtualOutputMarker::default);
+        }
 
         let physical_properties = output.physical_properties();
         self.ipc_outputs.lock().unwrap().insert(
