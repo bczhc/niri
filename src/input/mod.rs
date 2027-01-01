@@ -41,6 +41,7 @@ use smithay::output::Output;
 use smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Physical, Point, Rectangle, Scale, Transform, SERIAL_COUNTER};
+use smithay::wayland::input_method::InputMethodSeat;
 use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitor;
 use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerConstraint};
 use smithay::wayland::shell::wlr_layer::{self, Layer};
@@ -824,7 +825,12 @@ impl State {
                 time,
                 mods_changed,
             );
-        } else if mods_changed {
+        }
+        // A grab receives the physical modifier transition instead of the
+        // focused client. The grab can change before the IME forwards it.
+        if mods_changed
+            && (!result.should_forward() || self.niri.seat.input_method().keyboard_grabbed())
+        {
             keyboard.advertise_modifier_state(self);
         }
 
