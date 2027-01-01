@@ -322,7 +322,7 @@ impl PointerWarpHandler for State {
                         return false;
                     };
 
-                    let local = (target - focused_origin).to_i32_round();
+                    let local = (target - focused_origin).to_i32_floor();
                     confine.region().is_none_or(|region| region.contains(local))
                 }
             }

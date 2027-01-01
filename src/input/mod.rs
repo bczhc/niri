@@ -3239,7 +3239,7 @@ impl State {
 
                 // Constraint does not apply if not within region.
                 if let Some(region) = constraint.region() {
-                    if !region.contains(pos_within_surface.to_i32_round()) {
+                    if !region.contains(pos_within_surface.to_i32_floor()) {
                         return;
                     }
                 }
@@ -3361,7 +3361,7 @@ impl State {
                 let c = c?;
                 let local = local?;
                 if c.region()
-                    .is_some_and(|r| !r.contains(local.to_i32_round()))
+                    .is_some_and(|r| !r.contains(local.to_i32_floor()))
                 {
                     return None;
                 }
@@ -3380,7 +3380,7 @@ impl State {
                 _ => self.niri.confine_local_position(&surface, new_pos),
             };
 
-            if !local.is_some_and(|p| region.as_ref().is_none_or(|r| r.contains(p.to_i32_round())))
+            if !local.is_some_and(|p| region.as_ref().is_none_or(|r| r.contains(p.to_i32_floor())))
             {
                 pointer.relative_motion(
                     self,

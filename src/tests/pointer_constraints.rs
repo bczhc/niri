@@ -484,6 +484,59 @@ fn add_notification(f: &mut Fixture, id: ClientId) -> WlSurface {
     surface
 }
 
+// #4487: Wine can implement ClipCursor with a one-pixel region. A point in
+// the second half of that pixel still belongs to it, not its neighbour.
+#[test]
+fn single_pixel_confine_at_fractional_position() {
+    let (mut f, id, game, _overlay, pointer, focus) = set_up();
+    f.niri().layout.focus_tiling();
+    f.double_roundtrip(id);
+    let start = Point::from((200.875, 200.625));
+    f.niri_state().move_cursor(start);
+    f.double_roundtrip(id);
+    assert_eq!(focus.lock().unwrap().surface.as_ref(), Some(&game));
+    let origin = f.niri().pointer_contents.surface.as_ref().unwrap().1;
+    let local = start - origin;
+    let client = f.client(id);
+    let vp = client.state.virtual_pointer();
+    let constraints = client.state.pointer_constraints.clone().unwrap();
+    let compositor = client.state.compositor.clone().unwrap();
+    let qh = client.qh.clone();
+
+    for offset in [1, 0] {
+        let region = compositor.create_region(&qh, ());
+        region.add(
+            local.x.floor() as i32 + offset,
+            local.y.floor() as i32 + offset,
+            1,
+            1,
+        );
+        let events = ConstraintEvents::default();
+        let confine = constraints.confine_pointer(
+            &game,
+            &pointer,
+            Some(&region),
+            Lifetime::Persistent,
+            &qh,
+            events.clone(),
+        );
+        region.destroy();
+        f.double_roundtrip(id);
+        if offset == 1 {
+            assert!(events.lock().unwrap().is_empty());
+        } else {
+            assert_eq!(*events.lock().unwrap(), [ConstraintEvent::Confined]);
+            let handle = f.niri().seat.get_pointer().unwrap();
+            vp.motion(0, 0.25, 0.);
+            vp.frame();
+            f.double_roundtrip(id);
+            assert_eq!(handle.current_location(), start);
+        }
+        confine.destroy();
+        f.double_roundtrip(id);
+    }
+}
+
 // #4192: confine movement to the game's input area, not its unobscured pixels.
 fn check_overlay(notification: bool) {
     use wl_pointer::ButtonState;
